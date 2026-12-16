@@ -504,10 +504,10 @@ export async function checkIdle(now = Date.now()): Promise<boolean> {
 setInterval(() => { void checkIdle().catch(() => {}); }, 30_000).unref();
 
 /** Context and partial-offload choice from the last time this model was loaded. */
-export function savedChoice(id: string): { context?: number; allowPartial?: boolean; cpu?: boolean; settings?: RunSettings } {
+export function savedChoice(id: string): { context?: number; allowPartial?: boolean; cpu?: boolean; settings?: RunSettings; auto?: boolean } {
   try { return JSON.parse(getSetting('hub_model_choices') || '{}')[id] ?? {}; } catch { return {}; }
 }
-function saveChoice(id: string, choice: { context: number; allowPartial?: boolean; cpu?: boolean; settings?: RunSettings }): void {
+function saveChoice(id: string, choice: { context: number; allowPartial?: boolean; cpu?: boolean; settings?: RunSettings; auto?: boolean }): void {
   let all: Record<string, unknown> = {};
   try { all = JSON.parse(getSetting('hub_model_choices') || '{}'); } catch { /* reset */ }
   all[id] = choice;
@@ -532,6 +532,14 @@ export function recommendSettings(model: GgufModel, purpose: 'chat' | 'agent', f
       }
     }
   }
+  // A mixture-of-experts model can park experts in RAM and keep a long context. 40k is what tested best for Qwen4 on a 16 GB card.
+  if (model.moe) {
+    const long = Math.min(40960, model.maxContext);
+    const parked = suggestSettings(model, long, freeMiB, freeRamMiB());
+    if (parked.context === long && parked.settings.moeCpuLayers && parked.ramOk) {
+      return { context: long, settings: parked.settings, allowPartial: true, fits: false, why: `${k(long)} context, ${what}. It is bigger than your graphics memory, so some of its experts run from RAM.` };
+    }
+  }
   const context = wanted.at(-2) ?? wanted[0]!;
   const auto = suggestSettings(model, context, freeMiB, freeRamMiB());
   return { context, settings: auto.settings, allowPartial: true, fits: false, why: `${k(context)} context. This model is bigger than your free graphics memory, so part of it runs on the processor. It works, more slowly.` };
@@ -552,10 +560,18 @@ export const defaultLogFile = () => path.join(os.tmpdir(), 'localhub-engine.log'
  * A request named a local model: make sure it is the one running. Starts or swaps
  * to it (with the context it last ran at) and waits for ready. false = not a local model.
  */
-export async function ensureLoaded(db: Db, modelId: string, logFile = defaultLogFile(), waitMs = 300_000): Promise<boolean> {
+export async function ensureLoaded(db: Db, modelId: string, logFile = defaultLogFile(), waitMs = 300_000, purpose: 'chat' | 'agent' = 'chat'): Promise<boolean> {
   const id = modelId.replace(/^local\//, '');
   const until = Date.now() + waitMs;
   let started = false;
+  // A job for the agent needs more room than a chat: grow a model that was loaded automatically and is free.
+  if (purpose === 'agent' && state.status === 'ready' && state.model?.id === id && inflight === 0) {
+    const model = recentScan().find(m => m.id === id);
+    const choice = model && await choiceFor(model, 'agent');
+    if (model && choice?.auto && (choice.context ?? 0) > (state.context ?? 0)) {
+      await loadModel(db, { path: model.path, ...choice }, logFile, undefined, true);
+    }
+  }
   for (;;) {
     if (state.model?.id === id && state.status === 'ready') { touchEngine(); return true; }
     if (state.status === 'loading') { // join it, whichever model it is
@@ -570,20 +586,21 @@ export async function ensureLoaded(db: Db, modelId: string, logFile = defaultLog
       if (state.model?.id === id) throw new LocalLaneError(state.error ?? 'the local model is not available', 503);
       return false;
     }
-    await loadModel(db, { path: model.path, ...(await choiceFor(model)) }, logFile, undefined, true);
+    await loadModel(db, { path: model.path, ...(await choiceFor(model, purpose)) }, logFile, undefined, true);
     started = state.model?.id === id;
   }
 }
 
 /** How to load a model nobody has configured: the way the person last ran it, else what is recommended for this PC, so picking a big model just works. */
-async function choiceFor(model: GgufModel): Promise<{ context?: number; settings?: RunSettings; allowPartial?: boolean }> {
+async function choiceFor(model: GgufModel, purpose: 'chat' | 'agent'): Promise<{ context?: number; settings?: RunSettings; allowPartial?: boolean; cpu?: boolean; auto?: boolean }> {
   const saved = savedChoice(model.id);
-  if (saved.context || (saved.settings && Object.keys(saved.settings).length > 0)) return saved;
+  // 8k with no settings is what older versions saved by themselves, so it does not count as a choice.
+  const chosen = !saved.auto && (saved.cpu || (!!saved.context && saved.context !== 8192) || Object.keys(saved.settings ?? {}).length > 0);
+  if (chosen) return saved;
   const gpu = await readGpu();
   if (!gpu) return saved;
-  const rec = recommendSettings(model, 'chat', gpu.freeMiB + usedMiB);
-  // A model that fits needs nothing special: leave it on the ordinary defaults.
-  return rec.fits ? saved : { context: rec.context, settings: rec.settings, allowPartial: rec.allowPartial };
+  const rec = recommendSettings(model, purpose, gpu.freeMiB + usedMiB);
+  return { context: rec.context, settings: rec.settings, allowPartial: rec.allowPartial, auto: true };
 }
 
 /** Names the hub may route to whatever local model is running. */
@@ -598,10 +615,11 @@ export async function useLocalModel(db: Db, res: { once(event: 'close', fn: () =
   const name = typeof model === 'string' ? model : undefined;
   const auto = !name || MAY_USE_LOCAL.test(name);
   const id = auto ? undefined : name.replace(/^local\//, '').replace(/:latest$/, '');
-  const local = id !== undefined && await ensureLoaded(db, id);
+  const purpose = (res as { req?: { headers?: Record<string, unknown> } }).req?.headers?.['x-hub-purpose'] === 'agent' ? 'agent' as const : 'chat' as const;
+  const local = id !== undefined && await ensureLoaded(db, id, undefined, undefined, purpose);
   const pref = routePref();
   if (!local) {
-    if (auto) await warmLocal(db, pref);
+    if (auto) await warmLocal(db, pref, purpose);
     else if (pref === 'local-only') throw new LocalLaneError('Local only is on, so cloud models are off. Change it on the Home page to use them.', 400);
     if (pref === 'local-only' && state.status !== 'ready') throw new LocalLaneError('Local only is on, but no local model is running. Load one under Models.', 503);
   }
@@ -620,14 +638,14 @@ export async function useLocalModel(db: Db, res: { once(event: 'close', fn: () =
 }
 
 /** A request that names no model: bring the last model back when the engine is idle (not when you unloaded it yourself). */
-async function warmLocal(db: Db, pref: RoutePref): Promise<void> {
+async function warmLocal(db: Db, pref: RoutePref, purpose: 'chat' | 'agent'): Promise<void> {
   // Cloud first leaves the GPU alone, unless the local model is the checker of the cloud's answer.
-  if ((pref === 'cloud-first' && getSetting('hub_default_mode') !== 'cloud-review') || pausedByUser || state.status === 'ready') return;
+  if ((pref === 'cloud-first' && getSetting('hub_default_mode') !== 'cloud-review') || pausedByUser || (state.status === 'ready' && purpose !== 'agent')) return;
   const id = getSetting('hub_last_model');
   if (!id) return;
   if (state.status === 'error' && pref !== 'local-only' && Date.now() - warmFailedAt < 60_000) return; // do not retry a failing load on every request
   try {
-    await ensureLoaded(db, id, undefined, pref === 'local-only' ? 300_000 : WARM_WAIT_MS);
+    await ensureLoaded(db, id, undefined, pref === 'local-only' ? 300_000 : WARM_WAIT_MS, purpose);
   } catch (err) {
     warmFailedAt = Date.now();
     if (pref === 'local-only') throw err; // the cloud may not answer in this mode
@@ -743,7 +761,9 @@ function engineKey(): string {
   return key;
 }
 
-export interface LoadRequest { path: string; context?: number; allowPartial?: boolean; cpu?: boolean; retried?: boolean; settings?: RunSettings }
+export interface LoadRequest {
+  /** loaded with settings Local Hub picked, not the person */
+  auto?: boolean; path: string; context?: number; allowPartial?: boolean; cpu?: boolean; retried?: boolean; settings?: RunSettings }
 
 /**
  * Validates and starts the engine; returns once it is spawned. Poll engineState() for
@@ -806,6 +826,22 @@ export async function loadModel(db: Db, req: LoadRequest, logFile: string, ready
   });
 }
 
+/**
+ * The person clicked Load. If another model is still loading it is stopped for this one
+ * (newest click wins), and started again if this one is refused.
+ */
+export async function switchTo(db: Db, req: LoadRequest, logFile: string): Promise<EngineState> {
+  const previous = state.status === 'loading' && state.model?.path !== req.path ? startedWith : null;
+  if (!previous) return loadModel(db, req, logFile);
+  await unloadModel(db);
+  try {
+    return await loadModel(db, req, logFile);
+  } catch (err) {
+    await loadModel(db, previous, logFile).catch(() => { /* report the refusal the person caused */ });
+    throw err;
+  }
+}
+
 /** Parts kept on the CPU need RAM: refuse with a number instead of letting the machine swap. */
 function checkRam(needMiB: number): void {
   if (needMiB <= 0) return;
@@ -833,6 +869,8 @@ export function explainLoadFailure(log: string): string | null {
 
 /** The run settings of the model being loaded or running: asking for different ones means a reload. */
 let loadedSettings = '';
+/** What the running or loading model was started with, so it can be started again. */
+let startedWith: LoadRequest | null = null;
 
 function start(db: Db, engine: string, model: GgufModel, req: LoadRequest, context: number, gpuLayers: number, gpu: Gpu | null, logFile: string, readyTimeoutMs: number, note?: string): EngineState {
   const args = [
@@ -841,6 +879,7 @@ function start(db: Db, engine: string, model: GgufModel, req: LoadRequest, conte
   ];
   const s = normalizeSettings(req.settings);
   loadedSettings = JSON.stringify(s);
+  startedWith = { path: model.path, context, settings: s, allowPartial: req.allowPartial, cpu: req.cpu, auto: req.auto };
   if (s.thinking) args.push('--reasoning', s.thinking);
   if (model.sampling?.temp !== undefined) args.push('--temp', String(model.sampling.temp));
   if (model.sampling?.top_p !== undefined) args.push('--top-p', String(model.sampling.top_p));
@@ -913,7 +952,7 @@ function start(db: Db, engine: string, model: GgufModel, req: LoadRequest, conte
             if (measured && gpuLayers === model.layers + 1) saveMeasured(model.path, context, measured, s);
             state = { status: 'ready', ...info };
             touchEngine();
-            saveChoice(model.id, { context, allowPartial: req.allowPartial, cpu: req.cpu, settings: s });
+            saveChoice(model.id, { context, allowPartial: req.allowPartial, cpu: req.cpu, settings: s, ...(req.auto ? { auto: true } : {}) });
             setSetting('hub_last_model', model.id);
           }
           return;

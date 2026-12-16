@@ -2,7 +2,9 @@ import { it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { answerApproval, startRun, type ChatFn } from '../../services/agent.js';
+import { recoverFolders } from '../../services/agent-sandbox.js';
 
 // The commands here are fixed by the test; only the approval click is scripted.
 async function runApproved(command: string, setup: (dir: string) => void = () => {}) {
@@ -47,3 +49,23 @@ it.runIf(process.platform === 'win32')('a protected command can write in the fol
     expect(fs.existsSync(path.join(outside, 'bad.txt'))).toBe(false);
   } finally { fs.rmSync(outside, { recursive: true, force: true }); }
 }, 60_000);
+
+it.runIf(process.platform === 'win32')('a folder left open by a crash is locked again on the next start', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-crash-'));
+  const store = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-journal-'));
+  const label = () => spawnSync('icacls', [dir], { encoding: 'utf8' }).stdout;
+  process.env.LOCALHUB_SANDBOX_DIR = store;
+  try {
+    expect(spawnSync('icacls', [dir, '/setintegritylevel', '(OI)(CI)L']).status).toBe(0);
+    expect(label()).toContain('Low Mandatory Level');
+    const dead = spawnSync(process.execPath, ['-e', '']).pid;
+    fs.writeFileSync(path.join(store, 'open-folders.json'), JSON.stringify([{ folder: dir, pid: dead, at: Date.now() }]));
+    expect(recoverFolders()).toEqual([dir]);
+    expect(label()).not.toContain('Low Mandatory Level');
+    expect(recoverFolders()).toEqual([]);
+  } finally {
+    delete process.env.LOCALHUB_SANDBOX_DIR;
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(store, { recursive: true, force: true });
+  }
+});

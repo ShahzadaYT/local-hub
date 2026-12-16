@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 vi.hoisted(() => { process.env.LOCALHUB_ENGINE_PORT = '31497'; });
 
 import { getDb, initDb } from '../../db/index.js';
-import { engineState, loadModel, planLoad, readGgufMeta, scanModels, setExtraFolders, unloadModel } from '../../services/engine.js';
+import { engineState, loadModel, switchTo, planLoad, readGgufMeta, scanModels, setExtraFolders, unloadModel } from '../../services/engine.js';
 import { pickLocalTarget } from '../../services/hub-modes.js';
 
 /** Minimal GGUF header: architecture, context length, block count. */
@@ -147,6 +147,17 @@ async function readGpuAvailable() {
   const { readGpu } = await import('../../services/engine.js');
   return (await readGpu()) !== null;
 }
+
+describe('switching while a model is loading', () => {
+  it('starts the first model again when the second is refused', async () => {
+    const db = getDb();
+    await loadModel(db, { path: good }, log);
+    expect(engineState().status).toBe('loading');
+    await expect(switchTo(db, { path: path.join(dir, 'not-there.gguf') }, log)).rejects.toMatchObject({ status: 404 });
+    await until(() => engineState().status !== 'loading');
+    expect(engineState()).toMatchObject({ status: 'ready', model: { path: good } });
+  });
+});
 
 describe('idle unload and load on request', () => {
   it('a request naming a local model loads it, remembers its context, and unloads after the idle time', async () => {

@@ -9,7 +9,7 @@ import path from 'node:path';
 // checked or downloaded until a button is pressed.
 // Releases are tagged v<version>-r<N>. Raise BUILD when cutting a release.
 
-export const BUILD = 20;
+export const BUILD = 21;
 const REPO = 'ShahzadaYT/local-hub';
 
 type Exec = (args: string[]) => Promise<string>;

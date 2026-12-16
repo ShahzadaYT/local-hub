@@ -47,6 +47,7 @@ function question(step: AgentStep): string {
     case 'web_search': return 'Search the web for this?'
     case 'fetch_url': return 'Open this web page?'
     case 'use_cloud': return 'Let a cloud model finish this?'
+    case 'send_to_cloud': return 'Send your files to a cloud model?'
     case 'write_file': return `Write ${String(a.path ?? '?')}?`
     default: return `Call extension tool ${step.tool?.replace(/^ext_/, '')}?`
   }
@@ -60,6 +61,7 @@ function ApprovalCard({ step, onAnswer, busy }: { step: AgentStep; onAnswer: (ok
   const a = step.args ?? {}
   const tool = step.tool ?? ''
   const cloud = tool === 'use_cloud'
+  const send = tool === 'send_to_cloud'
   return (
     <div
       ref={ref}
@@ -69,7 +71,12 @@ function ApprovalCard({ step, onAnswer, busy }: { step: AgentStep; onAnswer: (ok
       className="rounded-xl border border-amber-500/50 bg-amber-500/5 p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <p className="text-sm font-medium">{question(step)}</p>
-      {cloud ? (
+      {send ? (
+        <>
+          <p className="mt-1.5 text-sm text-muted-foreground">{String(a.reason ?? '')}</p>
+          <p className="mt-2 text-xs text-muted-foreground">To carry on, what the agent has read in your folder goes to a cloud model, and free ones can log it. You are asked once for this task.</p>
+        </>
+      ) : cloud ? (
         <>
           <p className="mt-1.5 text-sm text-muted-foreground">{String(a.reason ?? 'Your model hit a limit.')}</p>
           <p className="mt-2 text-xs text-muted-foreground">This sends the conversation, including anything the agent has read in your folder, to a free cloud service that may log it. It still asks you before every change.</p>
@@ -93,8 +100,8 @@ function ApprovalCard({ step, onAnswer, busy }: { step: AgentStep; onAnswer: (ok
         ? <p className="mt-2 flex items-start gap-1.5 text-xs text-muted-foreground"><ShieldCheck className="mt-px size-4 shrink-0 text-primary" aria-hidden /><span><span className="font-medium text-foreground">Protected.</span> Windows will only let it change files in your working folder. It can still read files and use the internet.</span></p>
         : <p className="mt-2 flex items-start gap-1.5 text-xs text-muted-foreground"><ShieldAlert className="mt-px size-4 shrink-0 text-amber-600" aria-hidden /><span><span className="font-medium text-foreground">Not protected.</span> Protection is not available for this folder, so the command can change anything your account can. Read it before you approve.</span></p>)}
       <div className="mt-3 flex flex-wrap gap-2">
-        <Button size="sm" disabled={busy} onClick={() => onAnswer(true)}>{cloud ? <><Cloud className="size-4" />Use cloud</> : <><Check className="size-4" />Approve</>}</Button>
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => onAnswer(false)}><X className="size-4" />{cloud ? 'Keep it local' : 'Refuse'}</Button>
+        <Button size="sm" disabled={busy} onClick={() => onAnswer(true)}>{cloud ? <><Cloud className="size-4" />Use cloud</> : send ? <><Cloud className="size-4" />Send and continue</> : <><Check className="size-4" />Approve</>}</Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => onAnswer(false)}><X className="size-4" />{cloud ? 'Keep it local' : send ? "Don't send" : 'Refuse'}</Button>
         {tool === 'run_command' && step.protected && <Button size="sm" variant="ghost" className="ms-auto text-muted-foreground" disabled={busy} onClick={() => onAnswer(true, true)}>Run without protection</Button>}
       </div>
     </div>
@@ -103,7 +110,7 @@ function ApprovalCard({ step, onAnswer, busy }: { step: AgentStep; onAnswer: (ok
 
 const TOOL_ICON: Record<string, LucideIcon> = {
   list_folder: FolderOpen, read_file: FileText, read_skill_file: Sparkles, search_files: Search,
-  edit_file: Pencil, write_file: Pencil, run_command: SquareTerminal, web_search: Globe, fetch_url: Globe, use_cloud: Cloud,
+  edit_file: Pencil, write_file: Pencil, run_command: SquareTerminal, web_search: Globe, fetch_url: Globe, use_cloud: Cloud, send_to_cloud: Cloud,
 }
 
 function CopyButton({ text }: { text: string }) {

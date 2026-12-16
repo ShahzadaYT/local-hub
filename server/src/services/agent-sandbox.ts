@@ -104,6 +104,38 @@ function label(folder: string, level: 'L' | 'M'): boolean {
 // Two runs can share a folder: it goes back to normal when the last command in it ends.
 const open = new Map<string, number>();
 
+// The folders that are open right now, on disk, so a crash mid-command does not leave one open for good.
+const journalFile = () => path.join(process.env.LOCALHUB_SANDBOX_DIR ?? path.join(process.env.LOCALAPPDATA ?? os.tmpdir(), 'LocalHubSandbox'), 'open-folders.json');
+interface Entry { folder: string; pid: number; at: number }
+function readJournal(): Entry[] {
+  try { const v = JSON.parse(fs.readFileSync(journalFile(), 'utf8')); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+function writeJournal(entries: Entry[]): void {
+  fs.mkdirSync(path.dirname(journalFile()), { recursive: true });
+  fs.writeFileSync(journalFile(), JSON.stringify(entries));
+}
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
+
+/** Put back any folder a previous run of the app left open. Called at startup. Returns the folders it re-locked. */
+export function recoverFolders(): string[] {
+  if (process.platform !== 'win32') return [];
+  const entries = readJournal();
+  if (entries.length === 0) return [];
+  // No command runs longer than 15 minutes, so an old entry is stale even if its pid was reused.
+  const stale = (e: Entry) => (e.pid === process.pid ? !open.has(e.folder) : !alive(e.pid) || Date.now() - e.at > 3_600_000);
+  const fixed: string[] = [];
+  const keep = entries.filter(e => {
+    if (!stale(e)) return true;
+    if (!fs.existsSync(e.folder)) return false;
+    if (!label(e.folder, 'M')) return true; // try again next start
+    try { fs.rmSync(path.join(e.folder, '.localhub-tmp'), { recursive: true, force: true }); } catch { /* harmless */ }
+    fixed.push(e.folder);
+    return false;
+  });
+  writeJournal(keep);
+  return fixed;
+}
+
 export interface Protected { file: string; env: Record<string, string>; release: () => void }
 
 /** Get ready to run one command protected in `folder`. Null = could not; the caller must not run it unprotected on its own. */
@@ -111,7 +143,11 @@ export function protect(folder: string, command: string): Protected | null {
   const file = sandboxHelper();
   if (!file || tooBroad(folder)) return null;
   const n = open.get(folder) ?? 0;
-  if (n === 0 && !label(folder, 'L')) return null;
+  if (n === 0) {
+    // Written first: if the app dies between these two lines, recovery only re-locks a locked folder.
+    try { writeJournal([...readJournal().filter(e => e.folder !== folder), { folder, pid: process.pid, at: Date.now() }]); } catch { return null; }
+    if (!label(folder, 'L')) return null;
+  }
   open.set(folder, n + 1);
   // A Low process cannot use the normal temp folder or package caches, so it gets its own inside the folder.
   const tmp = path.join(folder, '.localhub-tmp');
@@ -127,7 +163,9 @@ export function protect(folder: string, command: string): Protected | null {
       if (left > 0) { open.set(folder, left); return; }
       open.delete(folder);
       try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* a leftover temp folder is harmless */ }
-      label(folder, 'M');
+      if (label(folder, 'M')) {
+        try { writeJournal(readJournal().filter(e => e.folder !== folder)); } catch { /* recovery will find it */ }
+      }
     },
   };
 }

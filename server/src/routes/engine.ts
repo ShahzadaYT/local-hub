@@ -7,8 +7,8 @@ import { getDb } from '../db/index.js';
 import { loadConfig } from '../lib/config.js';
 import { LocalLaneError } from '../services/local-lane.js';
 import { verifiedManifest } from '../services/hf-models.js';
-import {
-  engineBaseUrl, engineState, findEngine, setIdleMinutes, loadModel, modelFolders, planModel, readGpu, readGpuCached, scanModelsCached, scanFolder, recommendSettings, reapOrphan, savedChoice, suggestSettings, freeRamMiB, reclaimableMiB, scanModels, setExtraFolders, unloadModel,
+import { switchTo,
+  engineBaseUrl, engineState, findEngine, setIdleMinutes, modelFolders, planModel, readGpu, readGpuCached, scanModelsCached, scanFolder, recommendSettings, reapOrphan, savedChoice, suggestSettings, freeRamMiB, reclaimableMiB, scanModels, setExtraFolders, unloadModel,
 } from '../services/engine.js';
 
 export const engineRouter = Router();
@@ -59,10 +59,7 @@ engineRouter.post('/load', async (req: Request, res: Response) => {
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: { message: 'path is required' } }); return; }
   try {
-    // A click on another model while one is still loading means "this one instead": the newest click wins.
-    const loading = engineState();
-    if (loading.status === 'loading' && loading.model?.path !== body.data.path) await unloadModel(getDb());
-    res.status(202).json(await loadModel(getDb(), body.data, logFile()));
+    res.status(202).json(await switchTo(getDb(), body.data, logFile()));
   } catch (err) { fail(res, err); }
 });
 

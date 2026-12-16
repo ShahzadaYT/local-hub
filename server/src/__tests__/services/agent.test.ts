@@ -258,3 +258,60 @@ describe('follow-up messages', () => {
     expect(() => startRun({ task: 'hi', folder: os.tmpdir(), followUp: 'nope' }, async () => ({ content: '', toolCalls: [] }))).toThrow('Start a new task');
   });
 });
+
+describe('what the agent has read stays on this PC until the person says otherwise', () => {
+  // A "hub" with no local model: private calls fail, anything else reaches the cloud.
+  function noLocalModel(replies: ChatReply[]) {
+    const toCloud: string[] = [];
+    let i = 0;
+    const fn: ChatFn = async (messages, _tools, opts) => {
+      if (opts.mode === 'private') throw new Error('no local model is running');
+      toCloud.push(JSON.stringify(messages));
+      return replies[Math.min(i++, replies.length - 1)]!;
+    };
+    return { fn, toCloud };
+  }
+  const read = () => [call('read_file', { path: 'notes.txt' }), say('fin')];
+  beforeEach(() => fs.writeFileSync(path.join(dir, 'notes.txt'), 'PRIVATE-MARKER'));
+
+  it('asks before the first request that would carry file contents, and a refusal sends nothing', async () => {
+    const m = noLocalModel(read());
+    const run = startRun({ task: 't', folder: dir }, m.fn, undefined, { cloudReady: () => true });
+    await until(run, r => r.status === 'waiting');
+    expect(waitingStep(run)!.tool).toBe('send_to_cloud');
+    expect(m.toCloud.join()).not.toContain('PRIVATE-MARKER');
+    answerApproval(run.id, waitingStep(run)!.id, false);
+    await until(run, r => r.status === 'stopped');
+    expect(m.toCloud.join()).not.toContain('PRIVATE-MARKER');
+  });
+
+  it('carries on after a yes, asking once', async () => {
+    const m = noLocalModel([call('read_file', { path: 'notes.txt' }), call('read_file', { path: 'notes.txt' }), say('fin')]);
+    const run = startRun({ task: 't', folder: dir }, m.fn, undefined, { cloudReady: () => true });
+    await until(run, r => r.status === 'waiting');
+    answerApproval(run.id, waitingStep(run)!.id, true);
+    await until(run, r => r.status === 'done');
+    expect(run.steps.filter(s => s.tool === 'send_to_cloud')).toHaveLength(1);
+    expect(m.toCloud.join()).toContain('PRIVATE-MARKER');
+  });
+
+  it('a local model answers without any question', async () => {
+    const modes: (string | undefined)[] = [];
+    let i = 0;
+    const fn: ChatFn = async (_m, _t, opts) => { modes.push(opts.mode); return read()[i++]!; };
+    const run = startRun({ task: 't', folder: dir }, fn, undefined, { cloudReady: () => true });
+    await until(run, r => r.status === 'done');
+    expect(modes).toEqual([undefined, 'private']);
+    expect(run.steps.some(s => s.needsApproval)).toBe(false);
+  });
+
+  it('asks straight away when a cloud model or cloud mode is picked', async () => {
+    const m = noLocalModel(read());
+    const run = startRun({ task: 't', folder: dir, model: 'some-cloud-model' }, m.fn, undefined, { cloudReady: () => true });
+    await until(run, r => r.status === 'waiting');
+    expect(waitingStep(run)!.tool).toBe('send_to_cloud');
+    expect(m.toCloud).toHaveLength(1);
+    stopRun(run.id);
+    await until(run, r => r.status === 'stopped');
+  });
+});

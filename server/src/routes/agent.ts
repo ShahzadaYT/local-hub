@@ -2,7 +2,9 @@ import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { getDb, getUnifiedApiKey } from '../db/index.js';
-import { reviewCandidates } from '../services/hub-modes.js';
+import { pickLocalTarget, reviewCandidates } from '../services/hub-modes.js';
+import { scanModelsCached } from '../services/engine.js';
+import { recoverFolders } from '../services/agent-sandbox.js';
 import { loadExtensions, openEnabledExtensions, type AgentExtensions } from '../services/mcp-client.js';
 import { deleteThread, listThreads, reviveStored, threadRuns } from '../services/agent-store.js';
 import {
@@ -14,6 +16,8 @@ import {
 // /v1/chat/completions, so it needs no other outside connection.
 
 export const agentRouter = Router();
+// A command that was running when the app last died left its folder open to low-trust programs.
+try { recoverFolders(); } catch (e) { console.warn(`[agent] could not check for folders left open: ${e instanceof Error ? e.message : String(e)}`); }
 
 // Tests replace the model with a scripted one.
 let chatOverride: ChatFn | null = null;
@@ -43,7 +47,11 @@ export function launchRun(port: number, input: StartInput, opts: { scheduled?: b
   // Only touch the extension code when at least one is in play.
   const open = list.length > 0 ? (): Promise<AgentExtensions> => openEnabledExtensions(list) : undefined;
   const { extensions: _ids, ...rest } = input;
-  return startRun(rest, chatOverride ?? hubChat(base, getUnifiedApiKey()), open, { ...opts, cloudReady: () => reviewCandidates(getDb()).length > 0 });
+  return startRun(rest, chatOverride ?? hubChat(base, getUnifiedApiKey()), open, {
+    ...opts,
+    cloudReady: () => reviewCandidates(getDb()).length > 0,
+    isLocalModel: name => pickLocalTarget(getDb(), name)?.modelId === name || scanModelsCached().some(m => m.id === name.replace(/^local\//, '')),
+  });
 }
 
 const bad = (res: Response, status: number, message: string) => res.status(status).json({ error: { message } });

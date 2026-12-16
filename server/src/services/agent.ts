@@ -77,6 +77,8 @@ export interface AgentRun {
   cloudHelp?: CloudHelp;
   /** this run has been handed to a cloud model */
   onCloud?: boolean;
+  /** the person allowed what this task has read on the PC to go to a cloud model */
+  cloudOk?: boolean;
   /** files this run created or changed, relative to the folder */
   changed?: string[];
   /** the person pressed Undo on this run */
@@ -419,7 +421,7 @@ export function startRun(
   input: { task: string; folder: string; model?: string; mode?: string; maxSteps?: number; allowWeb?: boolean; skills?: string[]; followUp?: string; cloudHelp?: CloudHelp },
   chat: ChatFn,
   openExtensions?: () => Promise<AgentExtensions>,
-  opts: { scheduled?: boolean; save?: boolean; cloudReady?: () => boolean } = {},
+  opts: { scheduled?: boolean; save?: boolean; cloudReady?: () => boolean; isLocalModel?: (name: string) => boolean } = {},
 ): AgentRun {
   const task = (input.task ?? '').trim();
   if (!task) throw new AgentError('Say what the agent should do');
@@ -447,7 +449,8 @@ export function startRun(
     createdAt: Date.now(), ...(opts.scheduled ? { scheduled: true } : {}), steps: [],
     cloudHelp: input.cloudHelp ?? 'off',
   };
-  if (parent && (parent.readPc || parent.steps.some(s => s.kind === 'tool' && s.status === 'done' && readsThisPc(s.tool)))) run.readPc = true;
+  if (parent && hasReadPc(parent)) run.readPc = true;
+  if (parent?.cloudOk) run.cloudOk = true;
   // The parent's system prompt is dropped: this run writes its own (tools and skills can differ).
   const prior = parent ? (transcripts.get(parent.id) ?? stored?.messages ?? []).slice(1) : [];
   if (opts.save) run.root = parent?.root ?? run.id;
@@ -458,9 +461,15 @@ export function startRun(
   controllers.set(run.id, ctl);
   const skills = resolveSkills(input.skills);
   run.skills = skills.map(x => x.name);
-  void loop(run, chat, ctl, openExtensions, skills, prior, opts.cloudReady ?? (() => false)).finally(() => controllers.delete(run.id));
+  void loop(run, chat, ctl, openExtensions, skills, prior, opts.cloudReady ?? (() => false), opts.isLocalModel ?? (() => false)).finally(() => controllers.delete(run.id));
   return run;
 }
+
+/** Has this conversation put anything from this PC in front of the model? A failed tool counts: its output can quote files. */
+const hasReadPc = (run: AgentRun) => !!run.readPc || run.steps.some(s => s.kind === 'tool' && (s.status === 'done' || s.status === 'failed') && readsThisPc(s.tool));
+/** Answer modes in which a cloud model sees the prompt by design. */
+const CLOUD_MODES: ReadonlySet<string> = new Set(['cloud', 'draft-review', 'cloud-review', 'race', 'escalate']);
+class SendDeclined extends Error {}
 
 function addStep(run: AgentRun, s: Omit<AgentStep, 'id' | 'at'>): AgentStep {
   const step: AgentStep = { id: run.steps.length + 1, at: Date.now(), ...s };
@@ -490,7 +499,7 @@ export function announcesMoreWork(text: string | null): boolean {
   return /[:…]$|\.\.\.$/.test(t) || /(^|[.!]\s+)(now[, ]|next[, ]|let me\b|let's\b|i'll\b|i will\b|i am going to\b|i'm going to\b)[^.!?]*[.!]?$/i.test(t);
 }
 
-async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExtensions?: () => Promise<AgentExtensions>, skills: SkillDoc[] = [], prior: ChatMessage[] = [], cloudReady: () => boolean = () => false): Promise<void> {
+async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExtensions?: () => Promise<AgentExtensions>, skills: SkillDoc[] = [], prior: ChatMessage[] = [], cloudReady: () => boolean = () => false, isLocalModel: (name: string) => boolean = () => false): Promise<void> {
   const { signal } = ctl;
   let exts: AgentExtensions | undefined;
 
@@ -508,6 +517,31 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
     run.status = 'running';
     step.status = ok ? 'approved' : 'denied';
     return ok;
+  };
+
+  /**
+   * One model call. Once the task has read something on this PC, the call is made in
+   * private mode (local model only) until the person allows a cloud model to see it.
+   */
+  const callModel = async (messages: ChatMessage[], tools: unknown[]): Promise<ChatReply> => {
+    const send = () => chat(messages, tools, { model: run.model, mode: run.mode, signal });
+    if (run.cloudOk || run.onCloud || !hasReadPc(run)) return send();
+    const picked = (!!run.mode && CLOUD_MODES.has(run.mode)) || (!!run.model && run.model !== 'auto' && !isLocalModel(run.model));
+    let reason = 'This task is set to use a cloud model.';
+    if (!picked) {
+      try {
+        return await chat(messages, tools, { model: run.model, mode: 'private', signal });
+      } catch (e) {
+        if (signal.aborted || !cloudReady()) throw e;
+        reason = `No model on your PC could take this step (${(e instanceof Error ? e.message : String(e)).slice(0, 200)}).`;
+      }
+    }
+    const step = addStep(run, { kind: 'tool', tool: 'send_to_cloud', args: { reason }, needsApproval: true, status: 'pending' });
+    if (!(await ask(step))) { step.result = 'Nothing was sent.'; throw new SendDeclined(); }
+    step.status = 'done';
+    step.result = 'Allowed for this task.';
+    run.cloudOk = true;
+    return send();
   };
 
   let cloudOffered = false;
@@ -554,9 +588,14 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
       run.modelCalls++;
       let reply: ChatReply;
       try {
-        reply = await chat(fitMessages(messages), tools, { model: run.model, mode: run.mode, signal });
+        reply = await callModel(fitMessages(messages), tools);
       } catch (e) {
         if (signal.aborted) throw e;
+        if (e instanceof SendDeclined) {
+          addStep(run, { kind: 'error', text: 'Stopped: nothing from your folder was sent to a cloud model. To finish this on your PC, load a model under Models and reply here.' });
+          run.status = 'stopped';
+          return;
+        }
         const why = e instanceof Error ? e.message : String(e);
         if (await cloudTakeover(`The model could not answer: ${why.slice(0, 300)}`)) continue;
         throw e;
@@ -675,6 +714,7 @@ export function hubChat(baseUrl: string, apiKey: string): ChatFn {
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${apiKey}`,
+        'x-hub-purpose': 'agent',
         ...(opts.mode ? { 'x-hub-mode': opts.mode } : {}),
       },
       body: JSON.stringify({ ...(opts.model && opts.model !== 'auto' ? { model: opts.model } : {}), messages, tools, tool_choice: 'auto', stream: false }),
