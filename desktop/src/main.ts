@@ -25,7 +25,8 @@ const DEFAULT_PORT = 31416; // upstream FreeLLMAPI uses 31415; keep both able to
 app.setName('Local Hub');
 // Windows files notifications under this id; it must match appId in electron-builder.yml.
 if (process.platform === 'win32') app.setAppUserModelId('com.localhub.desktop');
-app.setPath('userData', path.join(app.getPath('appData'), 'LocalHub'));
+// LOCALHUB_USER_DATA runs the app against another data folder, e.g. to try it as a new user.
+app.setPath('userData', process.env.LOCALHUB_USER_DATA || path.join(app.getPath('appData'), 'LocalHub'));
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();

@@ -92,7 +92,7 @@ function TryFreeCloud() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold">Try free cloud models, no key needed</h2>
-          <p className="mt-0.5 max-w-prose text-xs text-muted-foreground">Adds the models Kilo is giving away today, with no account. They are sometimes busy, and Kilo logs what you send to them, so keep private things on Local.</p>
+          <p className="mt-0.5 max-w-prose text-xs text-muted-foreground">Adds free models from Kilo and OVHcloud, with no account. They are sometimes busy, and these services can log what you send, so keep private things on your PC.</p>
         </div>
         <Button size="sm" onClick={() => add.mutate()} disabled={add.isPending}>{add.isPending ? 'Adding…' : add.data ? 'Refresh the list' : 'Add them'}</Button>
       </div>

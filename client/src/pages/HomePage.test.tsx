@@ -65,7 +65,7 @@ describe('HomePage', () => {
     cloudKeys = 2
     await show()
     const text = container.textContent ?? ''
-    expect(text).toContain('What is running, and where answers come from')
+    expect(text).toContain('On this PC')
     expect(text).toContain('Double-checked')
     expect(text).toContain('Cloud, checked by your PC')
     expect(text).toContain('Cloud: 2 provider keys active.')

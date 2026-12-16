@@ -1,3 +1,5 @@
+import { Cpu } from 'lucide-react'
+import { modelTitle } from '@/lib/model-title'
 import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -71,7 +73,6 @@ export interface LocalStatus {
   cloudKeys: number
 }
 
-const CONTEXTS = [4096, 8192, 16384, 32768, 65536]
 const IDLE = [0, 5, 15, 30, 60]
 const gb = (mib: number) => `${(mib / 1024).toFixed(1)} GB`
 export const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
@@ -303,29 +304,40 @@ function ModelRow({ m, loaded, disabled, defaultContext, onLoad, onLoadWith }: {
   const [open, setOpen] = useState(false)
   const panelId = useId()
   const custom = !!m.saved?.settings && Object.keys(m.saved.settings).length > 0
+  const badge = !plan ? 'Runs on the CPU' : needsRam ? 'Needs more free RAM' : fits ? 'Fits your GPU' : partial ? 'Runs partly on the CPU' : 'GPU too full right now'
   return (
-    <li className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
-      <div className="min-w-0 flex-1 basis-60">
-        <p className="break-all font-mono text-sm">{m.name}</p>
-        <p className="text-xs text-muted-foreground">{m.arch}{m.moe ? ' · experts' : ''}{m.mmproj ? ' · vision' : ''}{m.verified ? ' · checksum checked' : ''}{custom ? ' · custom settings' : ''} · {gb(m.sizeMiB)} · up to {Math.round(m.maxContext / 1024)}k</p>
+    <li className={`flex flex-col rounded-2xl border bg-card p-4 transition-[border-color,box-shadow] hover:shadow-sm motion-reduce:transition-none ${loaded ? 'border-primary bg-primary/5' : 'hover:border-primary/40'} ${open ? 'md:col-span-2' : ''}`}>
+      <div className="flex items-start gap-3">
+        <span className={`grid size-10 shrink-0 place-items-center rounded-xl ${loaded ? 'bg-primary text-primary-foreground' : 'bg-primary/10 text-primary'}`}><Cpu className="size-5" aria-hidden /></span>
+        <div className="min-w-0 flex-1">
+          <h3 className="truncate text-sm font-semibold">{modelTitle(m.name)}</h3>
+          <p className="truncate font-mono text-[11px] text-muted-foreground" title={m.name}>{m.name}</p>
+        </div>
       </div>
-      <span className={`text-xs ${fits ? 'text-primary' : partial ? 'text-amber-700 dark:text-amber-400' : 'text-destructive'}`}>
-        {!plan ? '' : needsRam ? 'Needs more free RAM than there is right now' : fits ? 'Fits on the GPU' : partial ? `Part on CPU: ${plan.gpuLayers}/${plan.totalLayers} layers on GPU` : 'GPU too full right now'}
-      </span>
-      <Button size="sm" variant="ghost" aria-expanded={open} aria-controls={panelId} aria-label={`Settings for ${m.name}`} onClick={() => setOpen(o => !o)}>Settings</Button>
-      {loaded ? (
-        <span className="w-24 text-end text-xs font-medium text-primary">Loaded</span>
-      ) : (
-        <Button
-          size="sm" variant={fits ? 'default' : 'outline'} className="w-24"
-          disabled={disabled || (!fits && !partial)}
-          aria-label={`${partial ? 'Load partly' : plan ? 'Load' : 'Load on CPU'} ${m.name}`}
-          onClick={() => onLoad(partial, !plan)}
-        >
-          {partial ? 'Load partly' : plan ? 'Load' : 'On CPU'}
-        </Button>
-      )}
-      {open && <div id={panelId} className="basis-full"><RunSettingsPanel m={m} defaultContext={defaultContext} disabled={disabled} onLoad={v => { onLoadWith(v) }} /></div>}
+      <ul className="mt-3 flex flex-wrap gap-1.5 text-[11px]" aria-label="Details">
+        <li className={`rounded-full px-2 py-0.5 font-medium ${fits ? 'bg-primary/10 text-primary' : partial ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400' : 'bg-destructive/10 text-destructive'}`}>{badge}</li>
+        <li className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground tabular-nums">{gb(m.sizeMiB)}</li>
+        <li className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground tabular-nums">up to {Math.round(m.maxContext / 1024)}k</li>
+        {m.mmproj && <li className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">Sees images</li>}
+        {m.verified && <li className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">Checksum checked</li>}
+        {custom && <li className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">Your settings</li>}
+      </ul>
+      <div className="mt-auto flex items-center justify-between gap-2 pt-4">
+        <Button size="sm" variant="ghost" className="-ms-2 text-muted-foreground" aria-expanded={open} aria-controls={panelId} aria-label={`Settings for ${m.name}`} onClick={() => setOpen(o => !o)}>Settings</Button>
+        {loaded ? (
+          <span className="flex items-center gap-1.5 text-xs font-medium text-primary"><span aria-hidden className="size-2 rounded-full bg-primary" />Loaded</span>
+        ) : (
+          <Button
+            size="sm" variant={fits || partial ? 'default' : 'outline'} className="min-w-24"
+            disabled={disabled || (!fits && !partial)}
+            aria-label={`${partial ? 'Load partly' : plan ? 'Load' : 'Load on CPU'} ${m.name}`}
+            onClick={() => onLoad(partial, !plan)}
+          >
+            {plan ? 'Load' : 'Load on CPU'}
+          </Button>
+        )}
+      </div>
+      {open && <div id={panelId} className="mt-3"><RunSettingsPanel m={m} defaultContext={defaultContext} disabled={disabled} onLoad={v => { onLoadWith(v) }} /></div>}
     </li>
   )
 }
@@ -354,7 +366,7 @@ export function useLocalHub() {
   }
   const post = (path: string, body?: unknown, method = 'POST') => apiFetch(path, { method, body: body === undefined ? undefined : JSON.stringify(body) })
   const load = useMutation({
-    mutationFn: (v: { path: string; allowPartial?: boolean; cpu?: boolean; context?: number; settings?: RunSettings }) => post('/api/engine/load', { context, ...v }),
+    mutationFn: (v: { path: string; allowPartial?: boolean; cpu?: boolean; context?: number; settings?: RunSettings }) => post('/api/engine/load', v),
     onSettled: refresh,
   })
   const unload = useMutation({ mutationFn: () => post('/api/engine/unload'), onSettled: refresh })
@@ -505,12 +517,12 @@ export function EngineAndSwitch() {
 /** Models > On this PC: what is on disk, load it with settings, get more, or use another server. */
 export default function LocalModels() {
   const hub = useLocalHub()
-  const ids = { folder: useId(), url: useId(), key: useId(), context: useId() }
+  const ids = { folder: useId(), url: useId(), key: useId() }
   const [folder, setFolder] = useState('')
   const [url, setUrl] = useState('http://127.0.0.1:8888/v1')
   const [apiKey, setApiKey] = useState('')
   const panel = useRef<HTMLDivElement>(null)
-  const { engine, status, refresh, post, load, unload, context, setContext } = hub
+  const { engine, status, refresh, post, load, unload, context } = hub
   const addFolder = useMutation({
     mutationFn: (folders: string[]) => post('/api/engine/folders', { folders }, 'PUT'),
     onSuccess: () => { setFolder(''); refresh() },
@@ -555,22 +567,14 @@ export default function LocalModels() {
 
           <Section
             title="Installed"
-            hint="GGUF chat models found in the folders below."
-            action={
-              <div className="flex items-center gap-2">
-                <label htmlFor={ids.context} className="text-xs text-muted-foreground">Context</label>
-                <select id={ids.context} className={selectClass} value={context} onChange={e => setContext(Number(e.target.value))}>
-                  {CONTEXTS.map(c => <option key={c} value={c}>{c / 1024}k</option>)}
-                </select>
-              </div>
-            }
+            hint="Press Load. The settings are picked for your PC, and you can change them under Settings."
           >
             {data.models.length === 0 ? (
               <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
                 No models yet. Get one below, or add the folder where you keep them.
               </p>
             ) : (
-              <ul className="divide-y rounded-lg border bg-card">
+              <ul className="grid gap-3 md:grid-cols-2">
                 {data.models.map(m => (
                   <ModelRow
                     key={m.path} m={m}

@@ -21,24 +21,42 @@ export function pickFreeModels(ids: string[]): string[] {
   return ids.filter(id => id.endsWith(':free') && !SKIP.test(id)).sort((a, b) => score(a) - score(b)).slice(0, MAX_MODELS);
 }
 
-export async function connectFreeCloud(db: Db): Promise<{ models: string[] }> {
-  let ids: string[];
-  try {
-    const res = await proxyFetch(MODELS_URL, { signal: AbortSignal.timeout(15_000) }, 'kilo', undefined, 15_000);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const body = await res.json() as { data?: { id?: unknown }[] };
-    ids = (body.data ?? []).map(m => String(m.id ?? ''));
-  } catch (e) {
-    throw new Error(`Could not reach the free model service (${e instanceof Error ? e.message : String(e)}). Check your internet connection and try again.`);
+interface Source { baseUrl: string; label: string; platformHint: string; list(ids: string[]): string[]; modelsUrl: string }
+
+// Two services, so one being down on the day does not break a new user's first click.
+// Kilo's models come first; OVH answers without a key too, at a low rate limit, and is the backup.
+export const BACKUP_BASE_URL = 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1';
+const BACKUP_MODELS = ['gpt-oss-120b', 'gpt-oss-20b', 'Mistral-Small-3.2-24B-Instruct-2506'];
+const SOURCES: Source[] = [
+  { baseUrl: FREE_CLOUD_BASE_URL, modelsUrl: MODELS_URL, label: 'Free cloud (no key)', platformHint: 'kilo', list: pickFreeModels },
+  { baseUrl: BACKUP_BASE_URL, modelsUrl: `${BACKUP_BASE_URL}/models`, label: 'Free cloud backup (no key)', platformHint: 'ovh', list: ids => BACKUP_MODELS.filter(m => ids.includes(m)) },
+];
+
+type Fetch = (url: string, platform: string) => Promise<Response>;
+const get: Fetch = (url, platform) => proxyFetch(url, { signal: AbortSignal.timeout(15_000) }, platform as never, undefined, 15_000);
+
+export async function connectFreeCloud(db: Db, fetchList: Fetch = get): Promise<{ models: string[] }> {
+  const found = await Promise.all(SOURCES.map(async src => {
+    try {
+      const res = await fetchList(src.modelsUrl, src.platformHint);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const body = await res.json() as { data?: { id?: unknown }[] };
+      return { src, models: src.list((body.data ?? []).map(m => String(m.id ?? ''))), error: null };
+    } catch (e) {
+      return { src, models: [] as string[], error: e instanceof Error ? e.message : String(e) };
+    }
+  }));
+  if (found.every(f => f.error)) throw new Error(`Could not reach the free model services (${found[0]!.error}). Check your internet connection and try again.`);
+  const usable = found.filter(f => f.models.length > 0);
+  if (usable.length === 0) throw new Error('The free model services list no free chat models right now. Try again later, or add a free key below.');
+  for (const f of usable) {
+    const reg = registerCustomModels(db, f.src.baseUrl, undefined, f.src.label, undefined,
+      f.models.map(modelId => ({ modelId, displayName: null })));
+    db.transaction(() => {
+      const addFallback = db.prepare('INSERT OR IGNORE INTO fallback_config (model_db_id, priority, enabled) VALUES (?, 0, 1)');
+      for (const r of reg.registered) { addFallback.run(r.modelDbId); ensureModelInProfiles(db, r.modelDbId); }
+    })();
   }
-  const models = pickFreeModels(ids);
-  if (models.length === 0) throw new Error('The free model service lists no free chat models right now. Try again later, or add a free key below.');
-  const reg = registerCustomModels(db, FREE_CLOUD_BASE_URL, undefined, 'Free cloud (no key)', undefined,
-    models.map(modelId => ({ modelId, displayName: null })));
-  db.transaction(() => {
-    const addFallback = db.prepare('INSERT OR IGNORE INTO fallback_config (model_db_id, priority, enabled) VALUES (?, 0, 1)');
-    for (const r of reg.registered) { addFallback.run(r.modelDbId); ensureModelInProfiles(db, r.modelDbId); }
-  })();
   setRoutePref(db, routePref()); // keeps the local model where the Home switch says, now that cloud rows exist
-  return { models };
+  return { models: usable.flatMap(f => f.models) };
 }

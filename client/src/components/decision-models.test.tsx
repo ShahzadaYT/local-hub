@@ -128,10 +128,10 @@ it('shows the empty state before the catalog syncs', async () => {
   expect(container.textContent).toContain('No decision models yet')
 })
 
-it('orders the Models tabs with Embeddings after Audio and Decision next to it', () => {
+it('shows no modality tabs while only chat models ship', () => {
   act(() => root.render(
     <I18nProvider initialLocale="en"><MemoryRouter><ModelsTabs /></MemoryRouter></I18nProvider>
   ))
   const labels = [...container.querySelectorAll('a')].map(a => a.textContent)
-  expect(labels).toEqual(['Chat models', 'Image', 'Video', 'Audio', 'Embeddings', 'Decision', 'Search', 'Fusion'])
+  expect(labels).toEqual([])
 })

@@ -82,3 +82,15 @@ describe('local lane', () => {
     expect(() => setReviewModel(db, 'no-such-model')).toThrow(LocalLaneError);
   });
 });
+
+describe('a brand-new install', () => {
+  it('does not count the built-in web search as a cloud model to chat with', async () => {
+    const { initDb, getDb } = await import('../../db/index.js');
+    const { ensureBuiltInSearch } = await import('../../services/search.js');
+    const { localStatus } = await import('../../services/local-lane.js');
+    initDb(':memory:');
+    ensureBuiltInSearch();
+    expect(getDb().prepare('SELECT COUNT(*) AS n FROM api_keys WHERE enabled = 1').get()).toEqual({ n: 1 });
+    expect((await localStatus(getDb())).cloudKeys).toBe(0);
+  });
+});

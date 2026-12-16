@@ -1,3 +1,4 @@
+import { ProblemReportRow } from '@/components/problem-report-row'
 import { AppUpdateRow } from '@/components/app-update-row'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
@@ -656,6 +657,7 @@ function GeneralSection({ open }: { open: boolean }) {
         )}
       />
       <AppUpdateRow />
+      <ProblemReportRow />
       {loginItem.enabled !== null && (
         <Row
           label={t('settings.startAtLogin')}

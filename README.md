@@ -1,30 +1,48 @@
 # Local Hub
 
-One Windows app for local AI models, free cloud models, and an agent that works in your folders.
+A free desktop app for running AI on your own PC, with free cloud models as backup and an agent that asks before it does anything.
 
-- **Run models on your PC.** Point it at the folder where your GGUF models already live (Unsloth, LM Studio, anywhere) and press Scan, or download one.
-- **Use free cloud models.** One click for models that need no key, or paste a free key from Groq, Gemini and others.
-- **Pick who answers.** Local, Cloud, or Fusion (your model answers, a cloud model checks it). Local never sends your prompt off the PC.
-- **Give it a job.** The Agent reads a folder, edits files and runs commands there, and asks before every write and every command. Projects, recipes, a scheduler, skills and MCP extensions are built in.
-- **Plug other tools into it.** It serves an OpenAI-compatible API on `http://127.0.0.1:31416/v1`.
+- **Chat** with a model on your PC or a free cloud model. One click to start, no account.
+- **Run models locally.** It finds the GGUF models you already have, or downloads one that fits your graphics card, and picks the settings.
+- **Give the agent a job.** Point it at a folder. It asks before every change, commands run sandboxed, and it asks before your files go to a cloud model.
+- **Use it from your other apps.** Cursor, Cline, OpenCode, Claude Code and anything else that speaks the OpenAI or Anthropic API: one address, one key.
 
-## Install (Windows)
+## Install (Windows 10 or 11)
 
-Download `Local-Hub-Setup` from [Releases](../../releases) and run it. The installer is not code-signed yet, so Windows SmartScreen shows a warning: choose **More info > Run anyway**.
+1. Download `Local-Hub-Setup-*.exe` from [Releases](../../releases/latest).
+2. Run it. Windows may show "Windows protected your PC" because the installer is not signed yet: click **More info**, then **Run anyway**.
+3. Open **Chat** and click **Use free cloud models**, or open **Models** to run one on your PC.
 
-## Status
+## What you need
 
-Early and moving fast. Agent commands ask for approval but are **not sandboxed**: an approved command runs with your user account's rights.
+| | |
+|---|---|
+| Free cloud models only | Any Windows PC with an internet connection |
+| Small local models (2B to 9B) | 8 GB RAM; a graphics card helps |
+| Large local models (27B to 35B) | 16 GB graphics memory and 32 GB RAM recommended |
 
-## Build from source
+It is developed and tested on an NVIDIA RTX 4080 Super. Other cards and CPU-only PCs have had much less testing; reports are welcome.
 
-```powershell
+## Privacy
+
+- Models on your PC run on your PC. Choose **Private** and nothing is sent anywhere.
+- **Free cloud models can log what you send them.** Don't paste anything private into them.
+- The agent asks before anything it has read in your folder goes to a cloud model.
+- The agent's web search uses parallel.ai. You can switch it off under Options.
+- There is no telemetry.
+
+## If something doesn't work
+
+Open the `...` menu > **Settings** > **Copy problem report**, and paste it into an [issue](../../issues) with a line about what you did.
+
+## Building it
+
+```sh
 npm install
-npm run desktop:dist:win
+npm run dev                      # dashboard + server
+cd desktop && npm run dist:localhub   # Windows installer
 ```
-
-Without Windows Developer Mode, pass `-c.win.signAndEditExecutable=false` to electron-builder.
 
 ## Credits
 
-Local Hub is a fork of [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) by Tashfeen Ahmed, used under the [MIT License](LICENSE). The router, provider adapters and much of the dashboard come from that project. Its original README is kept in [docs/FREELLMAPI-README.md](docs/FREELLMAPI-README.md).
+Local Hub is built on [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) by Tash Ahmed (MIT), and runs models with [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). See [LICENSE](LICENSE).

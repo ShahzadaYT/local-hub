@@ -47,6 +47,9 @@ export interface EngineState {
   totalLayers?: number;
   context?: number;
   error?: string;
+  /** While loading: when it started, and how long this model took last time, for a progress bar. */
+  startedAt?: number;
+  expectedMs?: number;
   /** Something the user should know, e.g. the context was lowered to fit. */
   note?: string;
   /** Requests being answered by this model right now. */
@@ -831,6 +834,11 @@ export async function loadModel(db: Db, req: LoadRequest, logFile: string, ready
  * (newest click wins), and started again if this one is refused.
  */
 export async function switchTo(db: Db, req: LoadRequest, logFile: string): Promise<EngineState> {
+  // A plain Load click names no settings: it gets the same ones as loading by itself.
+  if (req.context === undefined && req.settings === undefined && !req.cpu) {
+    const model = scanModels(modelFolders()).find(m => m.path === req.path);
+    if (model) req = { ...req, ...(await choiceFor(model, 'chat')) };
+  }
   const previous = state.status === 'loading' && state.model?.path !== req.path ? startedWith : null;
   if (!previous) return loadModel(db, req, logFile);
   await unloadModel(db);
@@ -865,6 +873,10 @@ export function explainLoadFailure(log: string): string | null {
   if (/unknown model architecture/i.test(log)) return 'This model is too new, or too unusual, for the engine on this PC. Update the engine or pick another model.';
   if (/out of memory|cudaMalloc failed|failed to allocate/i.test(log)) return 'There was not enough memory to load this model. Press "Use recommended", pick a smaller context, or close other programs that use the graphics card.';
   return null;
+}
+
+function loadTimes(): Record<string, number> {
+  try { return JSON.parse(getSetting('hub_load_times') || '{}'); } catch { return {}; }
 }
 
 /** The run settings of the model being loaded or running: asking for different ones means a reload. */
@@ -903,7 +915,9 @@ function start(db: Db, engine: string, model: GgufModel, req: LoadRequest, conte
   if (proc.pid) setSetting('hub_engine_pid', JSON.stringify({ pid: proc.pid, image: path.basename(script ? process.execPath : engine) }));
   const mine = generation;
   const info = { model: { id: model.id, name: model.name, path: model.path }, gpuLayers, totalLayers: model.layers + 1, context, ...(note ? { note } : {}) };
-  state = { status: 'loading', ...info };
+  const startedAt = Date.now();
+  const expectedMs = loadTimes()[model.id];
+  state = { status: 'loading', ...info, startedAt, ...(expectedMs ? { expectedMs } : {}) };
 
   const fail = (error: string) => {
     // The first reason wins: killing the server raises its own exit event.
@@ -954,6 +968,7 @@ function start(db: Db, engine: string, model: GgufModel, req: LoadRequest, conte
             touchEngine();
             saveChoice(model.id, { context, allowPartial: req.allowPartial, cpu: req.cpu, settings: s, ...(req.auto ? { auto: true } : {}) });
             setSetting('hub_last_model', model.id);
+            setSetting('hub_load_times', JSON.stringify({ ...loadTimes(), [model.id]: Date.now() - startedAt }));
           }
           return;
         }

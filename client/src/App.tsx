@@ -1,4 +1,5 @@
 import { Suspense, lazy, useState, type ReactNode } from 'react'
+import { LoadingModel } from '@/components/loading-model'
 import { BrowserRouter, Routes, Route, Navigate, NavLink, Link, useLocation, useNavigate } from 'react-router-dom'
 import { MutationCache, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { KeyRound, LogOut, Menu, MoreHorizontal, Search, Settings, Sparkles, Cpu, Home as HomeIcon, MessageSquare, ScrollText, Bot, Plug } from 'lucide-react'
@@ -35,15 +36,6 @@ const KeysPage = lazy(() => import('@/pages/KeysPage'))
 const PlaygroundPage = lazy(() => import('@/pages/PlaygroundPage'))
 const FallbackPage = lazy(() => import('@/pages/FallbackPage'))
 const ModelDetailPage = lazy(() => import('@/pages/ModelDetailPage'))
-const FusionPage = lazy(() => import('@/pages/FusionPage'))
-const EmbeddingsPage = lazy(() => import('@/pages/EmbeddingsPage'))
-const ImagePage = lazy(() => import('@/pages/ImagePage'))
-const VideoPage = lazy(() => import('@/pages/VideoPage'))
-const AudioPage = lazy(() => import('@/pages/AudioPage'))
-const SearchPage = lazy(() => import('@/pages/SearchPage'))
-const DecisionPage = lazy(() => import('@/pages/DecisionPage'))
-const MediaDetailPage = lazy(() => import('@/pages/MediaDetailPage'))
-const EmbeddingDetailPage = lazy(() => import('@/pages/EmbeddingDetailPage'))
 const AnalyticsPage = lazy(() => import('@/pages/AnalyticsPage'))
 const LogsPage = lazy(() => import('@/pages/LogsPage'))
 const NotFoundPage = lazy(() => import('@/pages/NotFoundPage'))
@@ -150,7 +142,7 @@ const sidebarGroups: { title: string; items: { to: string; icon: typeof Search; 
 function Brand() {
   return (
     <Link to="/" className="flex items-center gap-2 transition-opacity hover:opacity-70">
-      <span className="inline-block size-2 rounded-full bg-foreground" />
+      <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" className="size-7 rounded-lg" />
       <span className="font-semibold tracking-tight text-sm">Local Hub</span>
     </Link>
   )
@@ -496,6 +488,7 @@ function App() {
                   flow, and a padded route stretches to nothing it can show. */}
               <AppShell>
                 <Navbar />
+                <LoadingModel />
                 <PageContainer>
                   <PageBoundary>
                     <Suspense fallback={<RouteFallback />}>
@@ -506,18 +499,18 @@ function App() {
                       <Route path="/models/cloud" element={<><ModelsTabs /><FreeProviders /><KeysPage /></>} />
                       <Route path="/models/chat" element={<><ModelsTabs /><FallbackPage /></>} />
                       <Route path="/models/chat/:id" element={<ModelDetailPage />} />
-                      <Route path="/models/fusion" element={<FusionPage />} />
-                      <Route path="/models/embeddings" element={<EmbeddingsPage />} />
-                      <Route path="/models/embeddings/:id" element={<EmbeddingDetailPage />} />
-                      <Route path="/models/image" element={<ImagePage />} />
-                      <Route path="/models/image/:id" element={<MediaDetailPage modality="image" />} />
-                      <Route path="/models/video" element={<VideoPage />} />
-                      <Route path="/models/video/:id" element={<MediaDetailPage modality="video" />} />
-                      <Route path="/models/audio" element={<AudioPage />} />
-                      <Route path="/models/audio/:id" element={<MediaDetailPage modality="audio" />} />
-                      <Route path="/models/transcription/:id" element={<MediaDetailPage modality="transcription" />} />
-                      <Route path="/models/search" element={<SearchPage />} />
-                      <Route path="/models/decision" element={<DecisionPage />} />
+                      <Route path="/models/fusion" element={<Navigate to="/models/local" replace />} />
+                      <Route path="/models/embeddings" element={<Navigate to="/models/local" replace />} />
+                      <Route path="/models/embeddings/:id" element={<Navigate to="/models/local" replace />} />
+                      <Route path="/models/image" element={<Navigate to="/models/local" replace />} />
+                      <Route path="/models/image/:id" element={<Navigate to="/models/local" replace />} />
+                      <Route path="/models/video" element={<Navigate to="/models/local" replace />} />
+                      <Route path="/models/video/:id" element={<Navigate to="/models/local" replace />} />
+                      <Route path="/models/audio" element={<Navigate to="/models/local" replace />} />
+                      <Route path="/models/audio/:id" element={<Navigate to="/models/local" replace />} />
+                      <Route path="/models/transcription/:id" element={<Navigate to="/models/local" replace />} />
+                      <Route path="/models/search" element={<Navigate to="/models/local" replace />} />
+                      <Route path="/models/decision" element={<Navigate to="/models/local" replace />} />
                       <Route path="/playground" element={<PlaygroundPage key="chat" />} />
                       <Route path="/agent" element={<PlaygroundPage key="agent" section="agent" />} />
                       <Route path="/local" element={<Navigate to="/models/local" replace />} />
