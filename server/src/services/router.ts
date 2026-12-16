@@ -43,6 +43,7 @@ import { getActiveProfileId } from './profile-models.js';
 import { getClientContext } from '../lib/client-context.js';
 import { customEndpointKeyIds } from './custom-endpoint.js';
 import { isDegraded } from './degradation.js';
+import { isLoopbackOrPrivateUrl } from '../lib/url-guard.js';
 import { modelStatsKey, endpointScopeForBaseUrl } from '../lib/endpoint-scope.js';
 import { isToolBenched } from '../lib/tool-capability.js';
 import { parseModelScope, scopeAllows } from '../lib/model-scope.js';
@@ -461,7 +462,7 @@ function settingsCacheActive(): boolean {
   return settingsCacheForced || process.env.NODE_ENV !== 'test';
 }
 
-function invalidateRouterSettingsCache(): void {
+export function invalidateRouterSettingsCache(): void {
   settingsCache = null;
 }
 
@@ -2464,7 +2465,10 @@ export function routeRequest(estimatedTokens = 1000, skipKeys?: Set<string>, pre
       : effectiveRoutingStrategy());
   if (strategy !== 'priority') refreshStatsCache(db);
 
-  const chain = rawChain.filter(e => e.enabled);
+  // Local only: nothing that is not a model on this machine or the LAN is a candidate.
+  // The switch is a routing setting, read through the snapshot; setRoutePref invalidates it so a change applies at once.
+  const localOnly = getSetting('hub_route_pref') === 'local-only';
+  const chain = rawChain.filter(e => e.enabled && (!localOnly || (e.platform === 'custom' && isLoopbackOrPrivateUrl(e.endpoint_scope))));
 
   const sortedChain = orderChain(chain, strategy, true, task);
 

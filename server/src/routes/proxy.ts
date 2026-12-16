@@ -50,6 +50,9 @@ import { claudeFamilyDiscoveryEntries, resolveListedClaudeAlias } from '../servi
 import { compressRequest, formatCompressionHeader } from '../services/compression/pipeline.js';
 import { applyDecisionRouting, routingStrategyHeader } from '../services/routing-decision.js';
 import { startStreamKeepalive, streamKeepaliveMs } from '../lib/stream-keepalive.js';
+import { handleHubMode } from '../services/hub-modes.js';
+import { useLocalModel } from '../services/engine.js';
+import { LocalLaneError } from '../services/local-lane.js';
 
 export const proxyRouter = Router();
 
@@ -1527,6 +1530,12 @@ proxyRouter.post('/completions', async (req: Request, res: Response) => {
     return;
   }
 
+  try {
+    parsed.data.model = await useLocalModel(getDb(), res, parsed.data.model);
+  } catch (err) {
+    res.status(err instanceof LocalLaneError ? err.status : 503).json({ error: { message: (err as Error).message, type: 'local_model_unavailable' } });
+    return;
+  }
   const { model: clientModel, prompt, suffix, temperature, top_p, stream } = parsed.data;
   const requestedModelLabel = clientModel ?? 'auto';
   // Claude alias from GET /v1/models → the Claude family map, as on /v1/chat/completions.
@@ -2012,6 +2021,18 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
   // their server-enforced system prompt (#411).
   const auth = requireInferenceAuth(req, res);
   if (!auth) return;
+
+  // Local Hub: a request naming a local model on disk starts (or swaps to) it first.
+  try {
+    const routed = await useLocalModel(getDb(), res, req.body?.model);
+    if (routed !== undefined) req.body.model = routed;
+  } catch (err) {
+    const status = err instanceof LocalLaneError ? err.status : 503;
+    res.status(status).json({ error: { message: (err as Error).message, type: 'local_model_unavailable' } });
+    return;
+  }
+  // Local Hub modes (private, draft-review); a no-op without x-hub-mode / hub_mode.
+  if (await handleHubMode(req, res, auth)) return;
 
   // Validate request
   const parsed = chatCompletionSchema.safeParse(req.body);

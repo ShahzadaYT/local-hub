@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
+  BookOpen,
   Check,
   ChevronsUpDown,
   FlaskConical,
@@ -8,6 +9,7 @@ import {
   Loader2,
   Monitor,
   Moon,
+  Plug,
   Search,
   SlidersHorizontal,
   Sun,
@@ -22,6 +24,8 @@ import {
 } from '@/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
+import { ExtensionsPanel } from '@/components/extensions-panel'
+import { SkillsPanel } from '@/components/skills-panel'
 import { Tooltip } from '@/components/tooltip'
 import { SUPPORTED_LOCALES, type Locale, useI18n } from '@/i18n'
 import { type Theme, useTheme } from '@/theme-context'
@@ -280,10 +284,12 @@ const ENGINES = [
   { id: 'hard-budget', tKey: 'engineHardBudget', lossless: false },
 ] as const
 
-type SectionId = 'general' | 'compression' | 'advanced' | 'preview'
+type SectionId = 'general' | 'extensions' | 'skills' | 'compression' | 'advanced' | 'preview'
 
 const SECTIONS = [
   { id: 'general', tKey: 'sectionGeneral', icon: SlidersHorizontal },
+  { id: 'extensions', tKey: 'sectionExtensions', icon: Plug },
+  { id: 'skills', tKey: 'sectionSkills', icon: BookOpen },
   { id: 'compression', tKey: 'sectionCompression', icon: Gauge },
   { id: 'advanced', tKey: 'sectionAdvanced', icon: Wrench },
   { id: 'preview', tKey: 'sectionPreview', icon: FlaskConical },
@@ -676,7 +682,7 @@ export function SettingsDialog({
   const [section, setSection] = useState<SectionId>('general')
   const state = useCompressionSettings(open)
   const { config, busy, error, save } = state
-  const compressionSection = section !== 'general'
+  const compressionSection = section !== 'general' && section !== 'extensions' && section !== 'skills'
   const loading = compressionSection && !config && busy === 'load'
 
   return (
@@ -724,6 +730,18 @@ export function SettingsDialog({
           {/* min-height keeps the popup from resizing as sections are switched. */}
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:min-h-[27rem] sm:px-6 sm:py-6">
             {section === 'general' && <GeneralSection open={open} />}
+            {section === 'skills' && (
+              <>
+                <SectionHeader title="Skills" description="Instructions the agent in Chat follows, from folders you add." />
+                <SkillsPanel />
+              </>
+            )}
+            {section === 'extensions' && (
+              <>
+                <SectionHeader title="Extensions" description="Tool servers (MCP) that Chat's Agent can use." />
+                <ExtensionsPanel />
+              </>
+            )}
             {loading && (
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
                 <Loader2 className="size-4 animate-spin" />

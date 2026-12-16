@@ -11,6 +11,8 @@ import type {
 } from '@freellmapi/shared/types.js';
 import { routeRequest, hasEnabledToolsModel, resolveStickyPreference, routingReserveTokens, resolveModelGroupCandidates, resolveRoutingChain, failureAttributionFor, type RouteResult, type ResolvedChain, type ChainRow } from '../services/router.js';
 import { getDb } from '../db/index.js';
+import { useLocalModel } from '../services/engine.js';
+import { LocalLaneError } from '../services/local-lane.js';
 import { retiredUpstreamSwitchedOffSql } from '../services/model-state.js';
 import { getActiveProfileId } from '../services/profile-models.js';
 import { resolveAuth, prependSystemPrompt, invalidApiKeyMessage } from '../lib/system-prompt.js';
@@ -714,6 +716,12 @@ export async function handleResponses(req: Request, res: Response): Promise<void
   }
 
   const reqData = parsed.data;
+  try {
+    reqData.model = await useLocalModel(getDb(), res, reqData.model);
+  } catch (err) {
+    res.status(err instanceof LocalLaneError ? err.status : 503).json({ error: { message: (err as Error).message, type: 'local_model_unavailable' } });
+    return;
+  }
 
   // Computer use can't survive the chat-completions translation either (no
   // computer tool, no screenshot context). Fail clearly instead of silently

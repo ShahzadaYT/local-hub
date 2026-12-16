@@ -6,7 +6,9 @@ import type {
   ChatToolDefinition,
 } from '@freellmapi/shared/types.js';
 import { isLoopbackRequest } from '../lib/loopback.js';
-import { getSetting, getUnifiedApiKey } from '../db/index.js';
+import { getDb, getSetting, getUnifiedApiKey } from '../db/index.js';
+import { useLocalModel } from '../services/engine.js';
+import { LocalLaneError } from '../services/local-lane.js';
 import { buildModelListing } from '../services/model-listing.js';
 import { extractApiToken, timingSafeStringEqual } from './proxy.js';
 import { maybeInjectSystemDate } from '../lib/system-date.js';
@@ -392,7 +394,7 @@ function ollamaWire(model: string): InboundChatWire {
 // the router and resurfaces as an `unhandledRejection`, which the process
 // safety net classifies as fatal for anything that is not a transport error,
 // so one failing request exited the whole gateway instead of answering 500.
-ollamaRouter.post('/api/chat', (req, res) => {
+ollamaRouter.post('/api/chat', async (req, res) => {
   if (!authorize(req, res)) return;
   const parsed = chatSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -418,8 +420,15 @@ ollamaRouter.post('/api/chat', (req, res) => {
   const rawSession = req.headers['x-ollama-session-id'] ?? req.headers['x-session-id'];
   const sessionId = Array.isArray(rawSession) ? rawSession[0] : rawSession;
   const tools = ollamaTools(body.tools);
+  let routed: string;
+  try {
+    routed = await useLocalModel(getDb(), res, model) ?? model;
+  } catch (err) {
+    res.status(err instanceof LocalLaneError ? err.status : 503).json({ error: (err as Error).message });
+    return;
+  }
   return runInboundChat(req, res, {
-    model,
+    model: routed,
     messages: maybeInjectSystemDate(ollamaMessages(body.messages), { tools }),
     stream: body.stream !== false,
     maxTokens: ollamaMaxTokens(options?.num_predict),
@@ -511,7 +520,7 @@ function generateWire(model: string): InboundChatWire {
   };
 }
 
-ollamaRouter.post('/api/generate', (req, res) => {
+ollamaRouter.post('/api/generate', async (req, res) => {
   if (!authorize(req, res)) return;
   const parsed = generateSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -543,8 +552,15 @@ ollamaRouter.post('/api/generate', (req, res) => {
       : body.prompt,
     images: body.images ?? undefined,
   }]));
+  let routed: string;
+  try {
+    routed = await useLocalModel(getDb(), res, model) ?? model;
+  } catch (err) {
+    res.status(err instanceof LocalLaneError ? err.status : 503).json({ error: (err as Error).message });
+    return;
+  }
   return runInboundChat(req, res, {
-    model,
+    model: routed,
     messages: maybeInjectSystemDate(messages),
     stream: body.stream !== false,
     maxTokens: ollamaMaxTokens(options?.num_predict),

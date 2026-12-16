@@ -5,6 +5,17 @@ import helmet from 'helmet';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { keysRouter } from './routes/keys.js';
+import { localRouter } from './routes/local.js';
+import { engineRouter } from './routes/engine.js';
+import { agentRouter } from './routes/agent.js';
+import { extensionsRouter } from './routes/extensions.js';
+import { skillsRouter } from './routes/skills.js';
+import { recipesRouter } from './routes/recipes.js';
+import { schedulesRouter } from './routes/schedules.js';
+import { projectsRouter } from './routes/projects.js';
+import { setupRouter } from './routes/setup.js';
+import { freeProvidersRouter } from './routes/free-providers.js';
+import { getSetting } from './db/index.js';
 import { clientProfilesRouter } from './routes/client-profiles.js';
 import { CONVERSATION_BODY_LIMIT, conversationsRouter } from './routes/conversations.js';
 import { logsRouter } from './routes/logs.js';
@@ -22,7 +33,6 @@ import { analyticsRouter } from './routes/analytics.js';
 import { healthRouter } from './routes/health.js';
 import { freeTierRouter } from './routes/free-tier.js';
 import { settingsRouter } from './routes/settings.js';
-import { premiumRouter } from './routes/premium.js';
 import { backupsRouter } from './routes/backups.js';
 import { cacheRouter } from './routes/cache.js';
 import { compressionRouter } from './routes/compression.js';
@@ -115,6 +125,8 @@ export function apiCompressionFilter(req: express.Request, res: express.Response
   if (type.includes('text/event-stream') || type.includes('application/x-ndjson')) return false;
   return compression.filter(req, res);
 }
+
+const CLOUD_ONLY_V1 = /^\/(embeddings|rerank|search|text\/|decisions|systemone|images\/|videos\/|audio\/|moderations)/;
 
 export function createApp(config?: Config) {
   const cfg = config ?? loadConfig();
@@ -312,6 +324,16 @@ export function createApp(config?: Config) {
   });
 
   app.use('/api/keys', requireAuth, keysRouter);
+  app.use('/api/local', requireAuth, express.json(), localRouter);
+  app.use('/api/engine', requireAuth, express.json(), engineRouter);
+  app.use('/api/agent', requireAuth, express.json(), agentRouter);
+  app.use('/api/extensions', requireAuth, express.json(), extensionsRouter);
+  app.use('/api/skills', requireAuth, express.json(), skillsRouter);
+  app.use('/api/recipes', requireAuth, express.json(), recipesRouter);
+  app.use('/api/schedules', requireAuth, express.json(), schedulesRouter);
+  app.use('/api/projects', requireAuth, express.json(), projectsRouter);
+  app.use('/api/setup', requireAuth, express.json(), setupRouter);
+  app.use('/api/free-providers', requireAuth, express.json(), freeProvidersRouter);
   // Per-client key management (#411). Dashboard-session gated like the rest of
   // /api — the profile keys it mints authenticate only the /v1 inference
   // surface and are never valid here.
@@ -334,7 +356,6 @@ export function createApp(config?: Config) {
   app.use('/api/health', requireAuth, healthRouter);
   app.use('/api/free-tier', requireAuth, freeTierRouter);
   app.use('/api/settings', requireAuth, settingsRouter);
-  app.use('/api/premium', requireAuth, premiumRouter);
   // Database dumps and restores. Dashboard-session gated: the dump files carry
   // encrypted provider keys and every routing setting, so the unified /v1 key
   // must not open this surface.
@@ -368,6 +389,15 @@ export function createApp(config?: Config) {
   // it throttles unauthenticated brute-force / flood attempts before any
   // routing work. Tune via PROXY_RATE_LIMIT_RPM; 0 disables it.
   app.use('/v1', createProxyRateLimiter(cfg.proxyRateLimitRpm));
+  // Local only: the non-chat features below go to cloud providers by design, so they are closed
+  // while the switch says nothing may leave this machine (chat routes are filtered in routeRequest).
+  app.use('/v1', (req, res, next) => {
+    if (req.method === 'POST' && CLOUD_ONLY_V1.test(req.path) && getSetting('hub_route_pref') === 'local-only') {
+      res.status(403).json({ error: { message: 'Local only is on, so this cloud feature is off. Change it on the Home page to use it.', type: 'local_only' } });
+      return;
+    }
+    next();
+  });
   // Anthropic-compatible Messages API (`POST /v1/messages`, `/count_tokens`) for
   // Claude Code and anything else speaking the Anthropic SDK. Mounted BEFORE the
   // OpenAI router so it can content-negotiate `GET /v1/models` (Anthropic shape

@@ -5,6 +5,7 @@ import { startHealthChecker, checkAllKeys } from './services/health.js';
 import { restoreProxySettings, flushProxyCache } from './lib/proxy.js';
 import { startWakeDetect } from './lib/wake-detect.js';
 import { startCatalogSync } from './services/catalog-sync.js';
+import { reapOrphan } from './services/engine.js';
 import { startCooldownProbe } from './services/cooldown-probe.js';
 import { startModelProbe } from './services/model-probe.js';
 import { startCustomModelSync } from './services/custom-model-sync.js';
@@ -16,6 +17,8 @@ import { applyDeclarativeConfigFromEnv } from './services/declarative-config.js'
 import { restoreDbBackupIfNeeded, startDbBackupPump } from './lib/db-backup.js';
 import { startBackupScheduler } from './services/backups.js';
 import { startRetentionSweep } from './services/request-retention.js';
+import { startSchedules } from './services/schedules.js';
+import { ensureBuiltInSearch } from './services/search.js';
 import { userCount } from './services/auth.js';
 import { generateSetupCode } from './lib/setup-code.js';
 import { warnOnEnvDrift } from './lib/env-drift.js';
@@ -85,6 +88,7 @@ async function main() {
     console.log(`Proxy endpoint: http://${display}:${PORT}/v1/chat/completions`);
     startHealthChecker(scheduler);
     startCatalogSync(scheduler);
+    void reapOrphan().catch(() => {}); // a model server left by a crash holds GPU memory: stop it now, not at the next load
     startCooldownProbe(scheduler);
     startModelProbe(scheduler);
     startDbBackupPump(getDb(), scheduler, config.dbPath ?? undefined);
@@ -95,6 +99,8 @@ async function main() {
     // logged request, so an idle server still prunes (server_logs, quota
     // observations and the other bounded logs).
     startRetentionSweep(scheduler);
+    startSchedules(scheduler, Number(PORT));
+    ensureBuiltInSearch();
 
     // Post-sleep recovery: while the host was suspended (laptop lid, VM
     // pause) timers and keep-alive sockets froze, so the first requests after

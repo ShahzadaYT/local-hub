@@ -98,6 +98,21 @@ vi.mock('../../../server/src/services/request-retention.js', () => ({
   }),
 }));
 
+vi.mock('../../../server/src/services/schedules.js', () => ({
+  startSchedules: vi.fn(() => {
+    calls.push('startSchedules');
+    return () => {};
+  }),
+}));
+
+vi.mock('../../../server/src/services/search.js', () => ({
+  ensureBuiltInSearch: vi.fn(() => {
+    calls.push('ensureBuiltInSearch');
+  }),
+}));
+
+vi.mock('../../../server/src/services/agent.js', () => ({ onApprovalNeeded: vi.fn() }));
+
 vi.mock('../../../server/src/lib/wake-detect.js', () => ({
   startWakeDetect: vi.fn(() => {
     calls.push('startWakeDetect');
@@ -192,6 +207,8 @@ describe('desktop server boot sequence (#949)', () => {
       'startCustomModelSync',
       'startBuiltinModelDiscovery',
       'startRetentionSweep',
+      'startSchedules',
+      'ensureBuiltInSearch',
       'startWakeDetect',
     ]);
   });

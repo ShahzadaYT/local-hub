@@ -1,0 +1,532 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import dns from 'node:dns/promises';
+import net from 'node:net';
+import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import type { AgentExtensions } from './mcp-client.js';
+import { runSearch } from './search.js';
+import { projectPrompt } from './projects.js';
+import { loadRun, saveRun } from './agent-store.js';
+import { resolveSkills, skillDir, skillsPrompt, type SkillDoc } from './skills.js';
+
+// Built-in agent: a loop that asks the hub's own /v1/chat/completions what to
+// do, runs the tool calls it returns, feeds the results back, and stops at a
+// step limit. Because it goes through the hub, it works on a local model, a
+// cloud model, or both, and honours the answer mode (x-hub-mode).
+//
+// Safety model (the point of this file):
+//  - One working folder per run. Every path a tool touches is resolved against
+//    it, symlinks included, and refused if it lands outside.
+//  - write_file and run_command ALWAYS wait for a person's approval. There is
+//    no auto-approve switch of any kind, on purpose.
+//  - web_search and fetch_url are not offered unless the run was started with allowWeb,
+//    and once a run has read anything on this PC they wait for approval too, so a
+//    web page cannot talk the model into sending file contents out.
+//  - Extension (MCP) tools, ext_<server>_<tool>, ALWAYS wait for approval too: the
+//    hub cannot know what an outside tool does, and a server can lie about being read-only.
+//  - Stop aborts the model call, kills a running command and denies any
+//    pending approval.
+//  - run_command runs with the folder as its cwd but a shell is not a sandbox:
+//    the approval prompt shows the exact command and that is the control.
+
+export type RunStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'limit' | 'error';
+
+export interface AgentStep {
+  id: number;
+  kind: 'model' | 'tool' | 'final' | 'error';
+  at: number;
+  /** model text (kind model/final) or error message */
+  text?: string;
+  /** model that answered, as routed by the hub */
+  model?: string;
+  tool?: string;
+  args?: Record<string, unknown>;
+  needsApproval?: boolean;
+  status?: 'pending' | 'approved' | 'denied' | 'done' | 'failed';
+  result?: string;
+}
+
+export interface AgentRun {
+  id: string;
+  task: string;
+  folder: string;
+  status: RunStatus;
+  maxSteps: number;
+  modelCalls: number;
+  allowWeb: boolean;
+  /** extension tools available to this run, e.g. ext_files_read */
+  extensionTools: string[];
+  /** names of the skills given to this run */
+  skills: string[];
+  model?: string;
+  mode?: string;
+  createdAt: number;
+  /** started by the Scheduler: has its own slot, so it cannot block Chat's agent */
+  scheduled?: boolean;
+  /** id of the first run in this conversation; only set on runs that are saved */
+  root?: string;
+  /** an earlier run in this conversation already read something on this PC */
+  readPc?: boolean;
+  steps: AgentStep[];
+}
+
+export interface ToolCall { name: string; args: Record<string, unknown>; id?: string }
+export interface ChatReply { content: string | null; toolCalls: ToolCall[]; model?: string }
+export interface ChatMessage { role: 'system' | 'user' | 'assistant' | 'tool'; content: string | null; tool_calls?: unknown[]; tool_call_id?: string }
+export type ChatFn = (
+  messages: ChatMessage[],
+  tools: unknown[],
+  opts: { model?: string; mode?: string; signal: AbortSignal },
+) => Promise<ChatReply>;
+
+export const DEFAULT_MAX_STEPS = 12;
+export const HARD_MAX_STEPS = 40;
+const MAX_READ = 64 * 1024;
+const MAX_WRITE = 1024 * 1024;
+const MAX_OUT = 8000;
+const CMD_TIMEOUT_MS = 60_000;
+const MAX_RUNS_KEPT = 20;
+const MAX_ACTIVE_RUNS = 2;
+
+// ---------------------------------------------------------------- paths
+
+export class AgentError extends Error {}
+
+function isInside(root: string, target: string): boolean {
+  const rel = path.relative(root, target);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/** Resolve `p` inside `folder` (symlinks included) or throw. Works for paths that do not exist yet. */
+export function safePath(folder: string, p: string): string {
+  const root = fs.realpathSync(folder);
+  const abs = path.resolve(root, String(p ?? '.'));
+  if (!isInside(root, abs)) throw new AgentError(`Refused: ${p} is outside the working folder`);
+  // Walk up to the nearest existing ancestor and check its real location, so a
+  // symlink or junction inside the folder cannot lead out.
+  let probe = abs;
+  while (!fs.existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  if (!isInside(root, fs.realpathSync(probe))) throw new AgentError(`Refused: ${p} resolves outside the working folder`);
+  return abs;
+}
+
+// ---------------------------------------------------------------- tools
+
+const TOOL_DEFS = {
+  list_folder: {
+    description: 'List the files and folders in a folder inside the working folder.',
+    parameters: { type: 'object', properties: { path: { type: 'string', description: 'Relative path, default "."' } } },
+  },
+  read_file: {
+    description: 'Read a text file inside the working folder.',
+    parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+  },
+  write_file: {
+    description: 'Create or overwrite a text file inside the working folder. The person must approve it.',
+    parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },
+  },
+  run_command: {
+    description: 'Run one shell command in the working folder. The person must approve it. 60 second limit.',
+    parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
+  },
+  read_skill_file: {
+    description: 'Read another file of a skill that was given to you (id and relative path as listed in the skill).',
+    parameters: { type: 'object', properties: { skill: { type: 'string' }, path: { type: 'string' } }, required: ['skill', 'path'] },
+  },
+  web_search: {
+    description: 'Search the web. Returns titles, links and excerpts.',
+    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+  },
+  fetch_url: {
+    description: 'Fetch a public web page (http or https) and return its text.',
+    parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+  },
+} as const;
+
+type ToolName = keyof typeof TOOL_DEFS;
+const WEB_TOOLS: ReadonlySet<string> = new Set(['web_search', 'fetch_url']);
+/** Tools whose result can contain something private from this PC. */
+const readsThisPc = (tool?: string) => !!tool && (['list_folder', 'read_file', 'run_command', 'read_skill_file'].includes(tool) || tool.startsWith('ext_'));
+const NEEDS_APPROVAL: ReadonlySet<string> = new Set(['write_file', 'run_command']);
+const needsApproval = (tool: string) => NEEDS_APPROVAL.has(tool) || tool.startsWith('ext_');
+
+export function toolList(allowWeb: boolean, hasSkills = false): ToolName[] {
+  return (Object.keys(TOOL_DEFS) as ToolName[]).filter(n => (allowWeb || !WEB_TOOLS.has(n)) && (hasSkills || n !== 'read_skill_file'));
+}
+
+function toolSchemas(allowWeb: boolean, hasSkills = false) {
+  return toolList(allowWeb, hasSkills).map(name => ({ type: 'function', function: { name, ...TOOL_DEFS[name] } }));
+}
+
+const clip = (s: string, n = MAX_OUT) => (s.length > n ? `${s.slice(0, n)}\n…[truncated ${s.length - n} chars]` : s);
+
+function isPrivateAddress(ip: string): boolean {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  }
+  const v = ip.toLowerCase();
+  if (v.startsWith('::ffff:')) return isPrivateAddress(v.slice(7));
+  return v === '::1' || v === '::' || v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe80');
+}
+
+async function assertPublicUrl(raw: string): Promise<URL> {
+  let url: URL;
+  try { url = new URL(raw); } catch { throw new AgentError('Not a valid URL'); }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new AgentError('Only http and https pages can be fetched');
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const addrs = net.isIP(host) ? [host] : (await dns.lookup(host, { all: true })).map(a => a.address);
+  // The hub's own admin API and the local network are off limits to a model.
+  if (addrs.length === 0 || addrs.some(isPrivateAddress)) throw new AgentError('Refused: that address is on this machine or the local network');
+  return url;
+}
+
+async function fetchPage(raw: string, signal: AbortSignal): Promise<string> {
+  let url = await assertPublicUrl(raw);
+  for (let hop = 0; hop < 4; hop++) {
+    const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]), headers: { 'user-agent': 'LocalHub-Agent' } });
+    if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
+      url = await assertPublicUrl(new URL(res.headers.get('location')!, url).toString());
+      continue;
+    }
+    const text = (await res.text()).slice(0, 400_000);
+    const body = /html/i.test(res.headers.get('content-type') ?? '')
+      ? text.replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+      : text;
+    return `HTTP ${res.status}\n${clip(body, 16_000)}`;
+  }
+  throw new AgentError('Too many redirects');
+}
+
+function killTree(pid: number | undefined) {
+  if (!pid) return;
+  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore' });
+  else { try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } } }
+}
+
+/** The app's environment minus anything that looks like a credential: a model-written command has no business reading those. */
+export function commandEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([k]) => !/key|secret|token|password|passwd|credential|^freeapi|^freellmapi|^localhub/i.test(k)));
+}
+
+function runCommand(command: string, cwd: string, signal: AbortSignal): Promise<string> {
+  return new Promise(resolve => {
+    const child = spawn(command, { cwd, env: commandEnv(), shell: true, windowsHide: true, detached: process.platform !== 'win32' });
+    let out = '';
+    const take = (d: Buffer) => { if (out.length < MAX_OUT * 4) out += d.toString('utf8'); };
+    child.stdout?.on('data', take);
+    child.stderr?.on('data', take);
+    const stop = (why: string) => { killTree(child.pid); out += `\n[${why}]`; };
+    const timer = setTimeout(() => stop('timed out after 60 s'), CMD_TIMEOUT_MS);
+    const onAbort = () => stop('stopped');
+    signal.addEventListener('abort', onAbort, { once: true });
+    const done = (code: number | null) => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      resolve(`exit code ${code ?? 'none'}\n${clip(out.trim() || '(no output)')}`);
+    };
+    child.on('error', e => { out += String(e); done(null); });
+    child.on('close', done);
+  });
+}
+
+async function executeTool(run: AgentRun, name: string, args: Record<string, unknown>, signal: AbortSignal, exts?: AgentExtensions, skills: SkillDoc[] = []): Promise<string> {
+  if (name.startsWith('ext_')) {
+    if (!exts?.tools.some(t => t.name === name)) throw new AgentError(`Unknown or disabled tool: ${name}`);
+    return exts.call(name, args, signal);
+  }
+  if (!toolList(run.allowWeb, skills.length > 0).includes(name as ToolName)) throw new AgentError(`Unknown or disabled tool: ${name}`);
+  const str = (k: string) => (typeof args[k] === 'string' ? (args[k] as string) : '');
+  switch (name) {
+    case 'list_folder': {
+      const dir = safePath(run.folder, str('path') || '.');
+      const entries = fs.readdirSync(dir, { withFileTypes: true }).slice(0, 200);
+      return entries.map(e => (e.isDirectory() ? `${e.name}/` : e.name)).join('\n') || '(empty)';
+    }
+    case 'read_file': {
+      const file = safePath(run.folder, str('path'));
+      const stat = fs.statSync(file);
+      if (!stat.isFile()) throw new AgentError('Not a file');
+      const buf = Buffer.alloc(Math.min(stat.size, MAX_READ));
+      const fd = fs.openSync(file, 'r');
+      try { fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); }
+      return buf.toString('utf8') + (stat.size > MAX_READ ? `\n…[truncated, file is ${stat.size} bytes]` : '');
+    }
+    case 'write_file': {
+      const file = safePath(run.folder, str('path'));
+      const content = str('content');
+      if (Buffer.byteLength(content) > MAX_WRITE) throw new AgentError('File too large (1 MB limit)');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, content);
+      return `Wrote ${Buffer.byteLength(content)} bytes to ${path.relative(run.folder, file) || '.'}`;
+    }
+    case 'read_skill_file': {
+      const sk = skills.find(x => x.id === str('skill') || x.name === str('skill'));
+      if (!sk) throw new AgentError('That skill is not part of this run');
+      const file = safePath(skillDir(sk.id), str('path'));
+      if (!fs.statSync(file).isFile()) throw new AgentError('Not a file');
+      return fs.readFileSync(file, 'utf8').slice(0, MAX_READ);
+    }
+    case 'web_search': {
+      const query = str('query').trim();
+      if (!query) throw new AgentError('Empty search');
+      const found = await runSearch(query, { maxResults: 5, clientAgent: 'local-hub-agent', signal });
+      return found.results.map(h => `${h.title}\n${h.url}\n${h.content}`).join('\n\n');
+    }
+    case 'run_command': {
+      const cmd = str('command').trim();
+      if (!cmd) throw new AgentError('Empty command');
+      return runCommand(cmd, fs.realpathSync(run.folder), signal);
+    }
+    default:
+      return fetchPage(str('url'), signal);
+  }
+}
+
+// ---------------------------------------------------------------- text tool calls
+
+/**
+ * Small local models often answer with the tool call as text instead of the
+ * structured field. Accept `<tool_call>{...}</tool_call>`, a ```json block or a
+ * bare JSON object whose name is a known tool.
+ */
+export function parseTextToolCalls(content: string | null, allowed: string[]): ToolCall[] {
+  if (!content) return [];
+  const calls: ToolCall[] = [];
+  for (let i = 0; i < content.length; i++) {
+    if (content[i] !== '{') continue;
+    let depth = 0, inStr = false, esc = false, end = -1;
+    for (let j = i; j < content.length; j++) {
+      const c = content[j];
+      if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
+      if (c === '"') inStr = true;
+      else if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) { end = j; break; }
+    }
+    if (end < 0) break;
+    try {
+      const obj = JSON.parse(content.slice(i, end + 1)) as Record<string, any>;
+      const fn = obj.function && typeof obj.function === 'object' ? obj.function : obj;
+      const name = fn.name ?? fn.tool;
+      let a = fn.arguments ?? fn.args ?? fn.parameters ?? {};
+      if (typeof a === 'string') { try { a = JSON.parse(a); } catch { a = {}; } }
+      if (typeof name === 'string' && allowed.includes(name) && a && typeof a === 'object') {
+        calls.push({ name, args: a });
+        i = end;
+      }
+    } catch { /* not JSON, keep scanning */ }
+  }
+  return calls;
+}
+
+// ---------------------------------------------------------------- runs
+
+const runs = new Map<string, AgentRun>();
+/** What the model has seen, per run, so a follow-up continues the same conversation. In memory, like the runs. */
+const transcripts = new Map<string, ChatMessage[]>();
+const controllers = new Map<string, AbortController>();
+const approvals = new Map<string, { stepId: number; resolve: (ok: boolean) => void }>();
+
+const systemPrompt = (run: AgentRun, exts?: AgentExtensions, skills: SkillDoc[] = []) =>
+  `You are a careful assistant working in the folder "${run.folder}". Use the tools to do the task; paths are relative to that folder and nothing outside it can be touched.\n` +
+  `Tools: ${[...toolList(run.allowWeb, skills.length > 0), ...(exts?.tools.map(t => t.name) ?? [])].join(', ')}. write_file, run_command and every ext_ tool wait for the person to approve each call, so make each one count and explain briefly why.\n` +
+  `Call one tool at a time and wait for its result. If you cannot use native tool calls, reply with only: <tool_call>{"name":"<tool>","arguments":{...}}</tool_call>\n` +
+  `When the task is finished, reply in plain text with a short summary and call no tool.` + projectPrompt(run.folder) + skillsPrompt(skills);
+
+export function getRun(id: string): AgentRun | undefined { return runs.get(id) ?? loadRun(id)?.run; }
+// A scheduled run has nobody watching it, so whoever hosts the server (the desktop
+// app) can ask to be told when one stops for approval.
+const approvalListeners = new Set<(run: { id: string; task: string }) => void>();
+export function onApprovalNeeded(fn: (run: { id: string; task: string }) => void): () => void {
+  approvalListeners.add(fn);
+  return () => { approvalListeners.delete(fn); };
+}
+function announce(run: AgentRun): void {
+  if (!run.scheduled) return;
+  for (const fn of approvalListeners) {
+    try { fn({ id: run.id, task: run.task }); } catch (e) { console.error(`[agent] approval listener failed: ${e instanceof Error ? e.message : String(e)}`); }
+  }
+}
+const persist = (run: AgentRun) => saveRun(run, transcripts.get(run.id) ?? []);
+export function listRuns(): AgentRun[] { return [...runs.values()].sort((a, b) => b.createdAt - a.createdAt); }
+
+export function startRun(
+  input: { task: string; folder: string; model?: string; mode?: string; maxSteps?: number; allowWeb?: boolean; skills?: string[]; followUp?: string },
+  chat: ChatFn,
+  openExtensions?: () => Promise<AgentExtensions>,
+  opts: { scheduled?: boolean; save?: boolean } = {},
+): AgentRun {
+  const task = (input.task ?? '').trim();
+  if (!task) throw new AgentError('Say what the agent should do');
+  // Not in memory means an earlier session of the app: the saved copy continues it.
+  const stored = input.followUp && !runs.has(input.followUp) ? loadRun(input.followUp) : null;
+  const parent = input.followUp ? runs.get(input.followUp) ?? stored?.run : undefined;
+  if (input.followUp && !parent) throw new AgentError('The agent no longer has that conversation in memory. Start a new task.');
+  if (parent && (parent.status === 'running' || parent.status === 'waiting')) throw new AgentError('Wait for the agent to finish, or press Stop first.');
+  // A follow-up stays in the folder the conversation started in, whatever the request says.
+  const wanted = parent?.folder ?? input.folder;
+  if (!wanted || !path.isAbsolute(wanted)) throw new AgentError('Pick a working folder (a full path)');
+  let folder: string;
+  try {
+    folder = fs.realpathSync(wanted);
+    if (!fs.statSync(folder).isDirectory()) throw new Error();
+  } catch { throw new AgentError('That working folder does not exist'); }
+  // Scheduled runs have their own single slot (services/schedules.ts) and do not count here.
+  if (!opts.scheduled && [...runs.values()].filter(r => !r.scheduled && (r.status === 'running' || r.status === 'waiting')).length >= MAX_ACTIVE_RUNS) {
+    throw new AgentError('Two agent runs are already active. Stop one first.');
+  }
+  const run: AgentRun = {
+    id: randomUUID(), task, folder, status: 'running',
+    maxSteps: Math.min(Math.max(Math.floor(input.maxSteps ?? DEFAULT_MAX_STEPS) || DEFAULT_MAX_STEPS, 1), HARD_MAX_STEPS),
+    modelCalls: 0, allowWeb: input.allowWeb === true, extensionTools: [], skills: [], model: input.model, mode: input.mode,
+    createdAt: Date.now(), ...(opts.scheduled ? { scheduled: true } : {}), steps: [],
+  };
+  if (parent && (parent.readPc || parent.steps.some(s => s.kind === 'tool' && s.status === 'done' && readsThisPc(s.tool)))) run.readPc = true;
+  // The parent's system prompt is dropped: this run writes its own (tools and skills can differ).
+  const prior = parent ? (transcripts.get(parent.id) ?? stored?.messages ?? []).slice(1) : [];
+  if (opts.save) run.root = parent?.root ?? run.id;
+  runs.set(run.id, run);
+  persist(run);
+  for (const old of listRuns().slice(MAX_RUNS_KEPT)) if (old.status !== 'running' && old.status !== 'waiting') { runs.delete(old.id); transcripts.delete(old.id); }
+  const ctl = new AbortController();
+  controllers.set(run.id, ctl);
+  const skills = resolveSkills(input.skills);
+  run.skills = skills.map(x => x.name);
+  void loop(run, chat, ctl, openExtensions, skills, prior).finally(() => controllers.delete(run.id));
+  return run;
+}
+
+function addStep(run: AgentRun, s: Omit<AgentStep, 'id' | 'at'>): AgentStep {
+  const step: AgentStep = { id: run.steps.length + 1, at: Date.now(), ...s };
+  run.steps.push(step);
+  persist(run);
+  return step;
+}
+
+async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExtensions?: () => Promise<AgentExtensions>, skills: SkillDoc[] = [], prior: ChatMessage[] = []): Promise<void> {
+  const { signal } = ctl;
+  let exts: AgentExtensions | undefined;
+  try {
+    if (openExtensions) {
+      exts = await openExtensions();
+      run.extensionTools = exts.tools.map(t => t.name);
+      for (const err of exts.errors) addStep(run, { kind: 'error', text: `Extension not available: ${err}` });
+    }
+    if (signal.aborted) throw new DOMException('stopped', 'AbortError');
+  // ponytail: the whole conversation is resent each turn; summarise older turns if local context windows overflow.
+  const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt(run, exts, skills) }, ...prior, { role: 'user', content: run.task }];
+  transcripts.set(run.id, messages);
+  const tools = [
+    ...toolSchemas(run.allowWeb, skills.length > 0),
+    ...(exts?.tools ?? []).map(t => ({ type: 'function', function: { name: t.name, description: `[extension ${t.server}] ${t.description}`, parameters: t.inputSchema } })),
+  ];
+  const allowedNames = [...toolList(run.allowWeb, skills.length > 0), ...run.extensionTools];
+    while (run.modelCalls < run.maxSteps) {
+      if (signal.aborted) throw new DOMException('stopped', 'AbortError');
+      run.modelCalls++;
+      const reply = await chat(messages, tools, { model: run.model, mode: run.mode, signal });
+      const calls = reply.toolCalls.length ? reply.toolCalls : parseTextToolCalls(reply.content, allowedNames);
+      if (calls.length === 0) {
+        messages.push({ role: 'assistant', content: reply.content ?? '' });
+        addStep(run, { kind: 'final', text: reply.content ?? '', model: reply.model });
+        run.status = 'done';
+        return;
+      }
+      if (reply.content?.trim()) addStep(run, { kind: 'model', text: reply.content.trim(), model: reply.model });
+      // One tool per turn: a small model that batches calls gets the first
+      // answered and is told to continue, which keeps approvals one at a time.
+      const call = calls[0];
+      messages.push({ role: 'assistant', content: reply.content ?? '' });
+      const needs = needsApproval(call.name)
+        || (WEB_TOOLS.has(call.name) && (run.readPc || run.steps.some(s => s.kind === 'tool' && s.status === 'done' && readsThisPc(s.tool))));
+      const step = addStep(run, { kind: 'tool', tool: call.name, args: call.args, needsApproval: needs, status: needs ? 'pending' : 'approved' });
+      if (needs) {
+        run.status = 'waiting';
+        announce(run);
+        const ok = await new Promise<boolean>(resolve => {
+          approvals.set(run.id, { stepId: step.id, resolve });
+          signal.addEventListener('abort', () => resolve(false), { once: true });
+        });
+        approvals.delete(run.id);
+        if (signal.aborted) { step.status = 'denied'; throw new DOMException('stopped', 'AbortError'); }
+        run.status = 'running';
+        step.status = ok ? 'approved' : 'denied';
+        if (!ok) {
+          step.result = 'The person refused this action.';
+          messages.push({ role: 'user', content: `Tool result for ${call.name}: the person refused this action. Choose another way or finish.` });
+          continue;
+        }
+      }
+      try {
+        step.result = clip(await executeTool(run, call.name, call.args, signal, exts, skills), 12_000);
+        step.status = 'done';
+      } catch (e) {
+        if (signal.aborted) { step.status = 'failed'; step.result = 'stopped'; throw new DOMException('stopped', 'AbortError'); }
+        step.status = 'failed';
+        step.result = e instanceof Error ? e.message : String(e);
+      }
+      messages.push({ role: 'user', content: `Tool result for ${call.name}:\n${step.result}${calls.length > 1 ? '\n(Only your first tool call was run. Call the next one now.)' : ''}` });
+    }
+    addStep(run, { kind: 'error', text: `Stopped at the step limit (${run.maxSteps} model calls).` });
+    run.status = 'limit';
+  } catch (e) {
+    if (signal.aborted) {
+      addStep(run, { kind: 'error', text: 'Stopped by you.' });
+      run.status = 'stopped';
+    } else {
+      addStep(run, { kind: 'error', text: e instanceof Error ? e.message : String(e) });
+      run.status = 'error';
+    }
+  } finally {
+    exts?.close();
+    persist(run);
+  }
+}
+
+/** Answer the pending approval. Returns false when nothing is waiting for that step. */
+export function answerApproval(runId: string, stepId: number, approve: boolean): boolean {
+  const p = approvals.get(runId);
+  if (!p || p.stepId !== stepId) return false;
+  p.resolve(approve);
+  return true;
+}
+
+export function stopRun(runId: string): boolean {
+  const ctl = controllers.get(runId);
+  if (!ctl) return false;
+  ctl.abort();
+  return true;
+}
+
+// ---------------------------------------------------------------- hub client
+
+/** Chat function that calls this hub's own OpenAI-compatible endpoint. */
+export function hubChat(baseUrl: string, apiKey: string): ChatFn {
+  return async (messages, tools, opts) => {
+    const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      signal: opts.signal,
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${apiKey}`,
+        ...(opts.mode ? { 'x-hub-mode': opts.mode } : {}),
+      },
+      body: JSON.stringify({ ...(opts.model && opts.model !== 'auto' ? { model: opts.model } : {}), messages, tools, tool_choice: 'auto', stream: false }),
+    });
+    const json: any = await res.json().catch(() => null);
+    if (!res.ok) throw new AgentError(json?.error?.message ?? `Model call failed (HTTP ${res.status})`);
+    const msg = json?.choices?.[0]?.message ?? {};
+    const toolCalls: ToolCall[] = (msg.tool_calls ?? []).flatMap((tc: any) => {
+      let args: any = tc?.function?.arguments ?? {};
+      if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
+      return tc?.function?.name ? [{ name: String(tc.function.name), args, id: tc.id }] : [];
+    });
+    const routed = res.headers.get('x-routed-via');
+    return { content: typeof msg.content === 'string' ? msg.content : null, toolCalls, model: json?.model ?? routed ?? undefined };
+  };
+}

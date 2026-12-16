@@ -3,6 +3,9 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { buildModelListing, type NormalizedModel } from '../services/model-listing.js';
 import { extractApiToken } from './proxy.js';
+import { getDb } from '../db/index.js';
+import { useLocalModel } from '../services/engine.js';
+import { LocalLaneError } from '../services/local-lane.js';
 import { resolveAuth, prependSystemPrompt, type ResolvedAuth } from '../lib/system-prompt.js';
 import { maybeInjectSystemDate } from '../lib/system-date.js';
 import { runInboundChat, type InboundChatWire } from '../lib/inbound-chat.js';
@@ -249,8 +252,15 @@ async function handleGenerate(req: Request, res: Response, stream: boolean): Pro
   const rawSession = req.headers['x-goog-request-id'] ?? req.headers['x-session-id'];
   const sessionId = Array.isArray(rawSession) ? rawSession[0] : rawSession;
   const tools = geminiToolsToChatTools(body.tools);
+  let routed: string;
+  try {
+    routed = await useLocalModel(getDb(), res, model) ?? model;
+  } catch (err) {
+    sendError(res, err instanceof LocalLaneError ? err.status : 503, (err as Error).message, 'UNAVAILABLE');
+    return;
+  }
   await runInboundChat(req, res, {
-    model: resolveGeminiModel(model),
+    model: resolveGeminiModel(routed),
     // Opt-in system date (#1931) + server-enforced system prompt (#411):
     // enforced prompt FIRST so the caller's systemInstruction follows it.
     messages: prependSystemPrompt(

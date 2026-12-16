@@ -48,6 +48,10 @@ if (process.platform === 'darwin' || process.platform === 'win32') {
   });
 }
 
+// "Choose folder" for the agent's working folder. Only ever returns the path the
+// person picked in the system dialog, or null if they cancelled.
+contextBridge.exposeInMainWorld('__LOCALHUB_PICK_FOLDER__', (start: string) => ipcRenderer.invoke('localhub:pick-folder', start));
+
 // The running build's version, so the dashboard can show which one it is and
 // offer a check against the published releases (#703). Arrives the same way the
 // token does; absent in a browser, where the dashboard simply omits the row

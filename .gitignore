@@ -28,3 +28,9 @@ monetization/
 
 # Personal Claude Code settings (see CONTRIBUTING.md)
 .claude/settings.local.json
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
+
+# Built installers; published as GitHub release assets instead
+/release/

@@ -28,6 +28,8 @@ export function updateSupport(
   exists: (file: string) => boolean = fs.existsSync,
 ): UpdateState | null {
   if (env.windowsStore) return { phase: 'unsupported', reason: 'store' };
+  // Local Hub is a fork with no release feed of its own; never follow upstream's.
+  if (env.productName === 'Local Hub') return { phase: 'unsupported', reason: 'package' };
   if (!env.isPackaged && !env.feed) return { phase: 'unsupported', reason: 'dev' };
   if (env.feed) return null;
   if (env.platform === 'darwin') {

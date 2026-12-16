@@ -20,6 +20,8 @@ import { startModelProbe } from '../../server/src/services/model-probe.js';
 import { startCustomModelSync } from '../../server/src/services/custom-model-sync.js';
 import { startBuiltinModelDiscovery } from '../../server/src/services/builtin-model-discovery.js';
 import { startRetentionSweep } from '../../server/src/services/request-retention.js';
+import { startSchedules } from '../../server/src/services/schedules.js';
+import { ensureBuiltInSearch } from '../../server/src/services/search.js';
 import { startBackupScheduler, createBackup } from '../../server/src/services/backups.js';
 import { isAutoUpdateCheckEnabled } from '../../server/src/routes/update.js';
 import { cleanupExpiredCooldowns } from '../../server/src/services/ratelimit.js';
@@ -31,6 +33,7 @@ import { desktopSessionToken } from '../../server/src/services/auth.js';
 import { NodeScheduler } from '../../server/src/lib/scheduler.js';
 
 export { getDb, getUnifiedApiKey, isAutoUpdateCheckEnabled };
+export { onApprovalNeeded } from '../../server/src/services/agent.js';
 
 // Desktop updater → a full dump before an update installs, listed on the
 // Backups page as "Pre-update". Returns the file it wrote.
@@ -199,6 +202,8 @@ export async function startServer(opts: StartOptions): Promise<ServerHandle> {
   // Timed log/analytics retention, same as server/src/index.ts: a menu-bar app
   // left running with no proxied requests would otherwise never prune.
   startRetentionSweep(scheduler);
+  startSchedules(scheduler, port);
+  ensureBuiltInSearch();
   // Post-sleep recovery — the menu-bar app on a laptop is the canonical
   // lid-close case: flush pooled sockets and force-re-probe every key so the
   // first request after wake doesn't ride a dead connection or a pre-sleep

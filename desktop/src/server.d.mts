@@ -18,6 +18,7 @@ export interface ServerHandle {
 
 export function startServer(opts: StartOptions): Promise<ServerHandle>;
 export function ensureSessionToken(): string;
+export function onApprovalNeeded(fn: (run: { id: string; task: string }) => void): () => void;
 export function getDb(): Database.Database;
 export function getUnifiedApiKey(): string;
 export function isAutoUpdateCheckEnabled(): boolean;

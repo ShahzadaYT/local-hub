@@ -16,6 +16,8 @@ import { OUTCRAWL_BASE_URL } from '../providers/outcrawl.js';
 import { TINYFISH_SEARCH_URL } from '../providers/tinyfish.js';
 import { isAnonymousCredential } from '../lib/credential.js';
 import { randomUUID } from 'node:crypto';
+import { encrypt } from '../lib/crypto.js';
+import { NO_KEY_SENTINEL } from '../lib/credential.js';
 import { secondsUntilNextMonth } from './key-budget.js';
 import { noteBudgetAlerts } from './budget-alerts.js';
 import { reserveProviderCredential, type ReservedProviderCredential } from './provider-credential.js';
@@ -965,3 +967,20 @@ export function searchAnalytics(range: SearchAnalyticsRange): SearchAnalytics {
 /** Search platforms are not chat providers; re-exported for routes that
  *  decorate the provider list. */
 export { isSearchPlatform };
+
+/**
+ * Local Hub ships with web search on: Parallel's anonymous Search MCP needs no
+ * key or account. Seeded once, so switching it off or deleting it sticks.
+ */
+export function ensureBuiltInSearch(): void {
+  if (getSetting('builtin_search_seeded')) return;
+  const db = getDb();
+  db.transaction(() => {
+    db.prepare(`INSERT OR IGNORE INTO media_models (platform, model_id, display_name, modality) VALUES ('parallel', 'parallel-search', 'Built-in web search', ?)`).run(SEARCH_MODALITY);
+    if (!db.prepare("SELECT 1 FROM api_keys WHERE platform = 'parallel'").get()) {
+      const { encrypted, iv, authTag } = encrypt(NO_KEY_SENTINEL);
+      db.prepare(`INSERT INTO api_keys (platform, label, encrypted_key, iv, auth_tag, status, enabled) VALUES ('parallel', 'Built-in web search', ?, ?, ?, 'unknown', 1)`).run(encrypted, iv, authTag);
+    }
+    setSetting('builtin_search_seeded', '1');
+  })();
+}

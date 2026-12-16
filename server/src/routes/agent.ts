@@ -1,0 +1,109 @@
+import { Router } from 'express';
+import type { Request, Response } from 'express';
+import { z } from 'zod';
+import { getUnifiedApiKey } from '../db/index.js';
+import { loadExtensions, openEnabledExtensions, type AgentExtensions } from '../services/mcp-client.js';
+import { deleteThread, listThreads, reviveStored, threadRuns } from '../services/agent-store.js';
+import {
+  AgentError, answerApproval, getRun, hubChat, listRuns, startRun, stopRun, toolList, type ChatFn,
+} from '../services/agent.js';
+
+// /api/agent: start a run, poll it, approve or deny the pending step, stop.
+// Mounted behind the dashboard session gate. The agent calls this same server's
+// /v1/chat/completions, so it needs no other outside connection.
+
+export const agentRouter = Router();
+
+// Tests replace the model with a scripted one.
+let chatOverride: ChatFn | null = null;
+export function setAgentChatForTests(fn: ChatFn | null): void { chatOverride = fn; }
+
+export const startSchema = z.object({
+  task: z.string().min(1).max(8000),
+  folder: z.string().min(1).max(1000),
+  model: z.string().max(200).optional(),
+  mode: z.string().max(40).optional(),
+  maxSteps: z.number().int().min(1).max(40).optional(),
+  allowWeb: z.boolean().optional(),
+  // Id of the finished run this message replies to: same folder, same conversation.
+  followUp: z.string().max(100).optional(),
+  skills: z.array(z.string().max(60)).max(30).optional(),
+  // Extension ids to use; omitted = every switched-on extension. A switched-off one is never used.
+  extensions: z.array(z.string().max(80)).max(20).optional(),
+}).strict();
+export type StartInput = z.infer<typeof startSchema>;
+
+/** Start a run on this server's own endpoint. Shared by /api/agent and /api/recipes. */
+export function launchRun(port: number, input: StartInput, opts: { scheduled?: boolean; save?: boolean } = {}) {
+  const base = `http://127.0.0.1:${port}`;
+  const list = loadExtensions().filter(e => e.enabled && (!input.extensions || input.extensions.includes(e.id)));
+  // Only touch the extension code when at least one is in play.
+  const open = list.length > 0 ? (): Promise<AgentExtensions> => openEnabledExtensions(list) : undefined;
+  const { extensions: _ids, ...rest } = input;
+  return startRun(rest, chatOverride ?? hubChat(base, getUnifiedApiKey()), open, opts);
+}
+
+const bad = (res: Response, status: number, message: string) => res.status(status).json({ error: { message } });
+
+agentRouter.get('/tools', (_req, res) => {
+  res.json({ tools: toolList(true), approvalRequired: ['write_file', 'run_command'] });
+});
+
+agentRouter.get('/runs', (_req, res) => {
+  res.json(listRuns().map(r => ({ id: r.id, task: r.task, status: r.status, createdAt: r.createdAt, folder: r.folder })));
+});
+
+agentRouter.post('/runs', (req: Request, res: Response) => {
+  const parsed = startSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return bad(res, 400, 'Invalid agent request');
+  try {
+    const run = launchRun(req.socket.localPort!, parsed.data, { save: true });
+    res.status(201).json(run);
+  } catch (e) {
+    if (e instanceof AgentError) return bad(res, 400, e.message);
+    throw e;
+  }
+});
+
+// Saved conversations: what the Agent page lists and reopens.
+const live = new Map<string, ReturnType<typeof listRuns>[number]>();
+const runsOf = (root: string) => {
+  live.clear();
+  for (const r of listRuns()) live.set(r.id, r);
+  return threadRuns(root).map(r => live.get(r.id) ?? reviveStored(r));
+};
+
+agentRouter.get('/threads', (_req, res) => { res.json(listThreads()); });
+
+agentRouter.get('/threads/:root', (req, res) => {
+  const runs = runsOf(String(req.params.root));
+  if (runs.length === 0) return bad(res, 404, 'Conversation not found');
+  res.json({ runs });
+});
+
+agentRouter.delete('/threads/:root', (req, res) => {
+  const root = String(req.params.root);
+  if (runsOf(root).some(r => r.status === 'running' || r.status === 'waiting')) return bad(res, 409, 'The agent is still working in this conversation. Press Stop first.');
+  if (!deleteThread(root)) return bad(res, 404, 'Conversation not found');
+  res.json({ success: true });
+});
+
+agentRouter.get('/runs/:id', (req, res) => {
+  const run = getRun(String(req.params.id));
+  if (!run) return bad(res, 404, 'Run not found');
+  res.json(run);
+});
+
+agentRouter.post('/runs/:id/approve', (req, res) => {
+  const parsed = z.object({ stepId: z.number().int(), approve: z.boolean() }).strict().safeParse(req.body ?? {});
+  if (!parsed.success) return bad(res, 400, 'Invalid approval');
+  if (!getRun(String(req.params.id))) return bad(res, 404, 'Run not found');
+  if (!answerApproval(String(req.params.id), parsed.data.stepId, parsed.data.approve)) return bad(res, 409, 'Nothing is waiting for that approval');
+  res.json({ success: true });
+});
+
+agentRouter.post('/runs/:id/stop', (req, res) => {
+  if (!getRun(String(req.params.id))) return bad(res, 404, 'Run not found');
+  stopRun(String(req.params.id));
+  res.json({ success: true });
+});

@@ -1,3 +1,11 @@
+import { HUB_MODES } from '@/lib/hub-modes'
+
+const ROUTES = [
+  ['', 'Home', 'Uses whatever is set on the Home page.'],
+  ['private', 'Local', 'Only the model on this PC. Nothing leaves it.'],
+  ['draft-review', 'Fusion', 'Your model answers and a cloud model checks it.'],
+  ['cloud', 'Cloud', 'A free cloud model answers. Needs a key in Models.'],
+] as const
 import { useState } from 'react'
 import { ChevronsLeft, ChevronsRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -62,6 +70,9 @@ export interface SettingsRailProps {
   modelValue: string
   modelOptions: ModelComboOption[]
   onSelectModel: (value: string) => void
+  /** Local Hub collaboration mode ('' = off); sent as x-hub-mode. */
+  hubMode?: string
+  onHubModeChange?: (value: string) => void
   /** Shown under the picker when no platform has an enabled key yet. */
   noModels: boolean
   /** Speech-to-text picker for the composer's mic (#playground dictation). */
@@ -278,6 +289,8 @@ export function SettingsRail({
   modelValue,
   modelOptions,
   onSelectModel,
+  hubMode,
+  onHubModeChange,
   dictationValue,
   dictationOptions,
   onSelectDictation,
@@ -365,6 +378,29 @@ export function SettingsRail({
               }
             />
           </div>
+
+          {onHubModeChange && (
+            <div className="space-y-1.5">
+              <span className="block text-xs font-medium">Routing</span>
+              <div role="group" aria-label="Routing" className="grid grid-cols-4 gap-0.5 rounded-lg bg-muted p-0.5">
+                {ROUTES.map(([id, label]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    aria-pressed={(hubMode ?? '') === id}
+                    onClick={() => onHubModeChange(id)}
+                    className={`min-h-7 rounded-md text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${(hubMode ?? '') === id ? 'bg-background font-medium shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] leading-snug text-muted-foreground">
+                {ROUTES.find(([id]) => id === (hubMode ?? ''))?.[2]
+                  ?? `${HUB_MODES.find(m => m.id === hubMode)?.label ?? hubMode}. An advanced mode; pick one above to change it.`}
+              </p>
+            </div>
+          )}
 
           {/* Which speech-to-text model the mic uses. Auto lets the router pick
               among the transcription models that have a key; with none, the

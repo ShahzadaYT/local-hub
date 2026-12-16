@@ -11,6 +11,8 @@ import type {
 } from '@freellmapi/shared/types.js';
 import { routeRequest, resolveModelGroupCandidates, resolveRoutingChain, resolveStickyPreference, routingReserveTokens, failureAttributionFor, type RouteResult, type ResolvedChain, type ChainRow } from '../services/router.js';
 import { getDb, getSetting } from '../db/index.js';
+import { useLocalModel } from '../services/engine.js';
+import { LocalLaneError } from '../services/local-lane.js';
 import { resolveAuth, prependSystemPrompt, invalidApiKeyMessage, type ResolvedAuth } from '../lib/system-prompt.js';
 import { maybeInjectSystemDate } from '../lib/system-date.js';
 import { contentToString, estimateInputTokens } from '../lib/content.js';
@@ -624,6 +626,12 @@ export async function handleMessages(req: Request, res: Response): Promise<void>
   }
 
   const body = parsed.data;
+  try {
+    body.model = await useLocalModel(getDb(), res, body.model);
+  } catch (err) {
+    sendError(res, err instanceof LocalLaneError ? err.status : 503, 'api_error', (err as Error).message);
+    return;
+  }
   const requestedModel = body.model ?? 'auto';
   const routedModel = body.model?.startsWith('claude/')
     ? body.model.slice('claude/'.length)

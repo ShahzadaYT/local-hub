@@ -45,17 +45,6 @@ export function EditModelsDialog({
   const [allMode, setAllMode] = useState(apiKey.modelScope === null)
   const [selected, setSelected] = useState<Set<string>>(() => new Set(apiKey.modelScope ?? []))
 
-  const syncCatalog = useMutation({
-    meta: { silenceToast: true },
-    mutationFn: () => apiFetch('/api/premium/sync', { method: 'POST' }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['fallback'] })
-      queryClient.invalidateQueries({ queryKey: ['models'] })
-      toast.success(t('keys.editModelsSynced'))
-    },
-    onError: error => toast.error((error as Error).message),
-  })
-
   const save = useMutation({
     meta: { silenceToast: true },
     mutationFn: (modelScope: string[] | null) =>
@@ -118,18 +107,7 @@ export function EditModelsDialog({
         {apiKey.platform === 'custom' ? (
           <p className="text-xs text-muted-foreground">{t('keys.editModelsCustomHint')}</p>
         ) : (
-          <div className="flex items-start justify-between gap-4">
-            <p className="max-w-prose text-xs text-muted-foreground">{t('keys.editModelsHint')}</p>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => syncCatalog.mutate()}
-              disabled={syncCatalog.isPending}
-            >
-              {syncCatalog.isPending ? t('keys.editModelsSyncing') : t('keys.editModelsSync')}
-            </Button>
-          </div>
+          <p className="max-w-prose text-xs text-muted-foreground">{t('keys.editModelsHint')}</p>
         )}
 
         {apiKey.platform !== 'custom' && catalog.length === 0 && (

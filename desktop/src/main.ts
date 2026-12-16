@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, dialog, ipcMain, clipboard, nativeTheme, net, screen, shell, type Tray } from 'electron';
-import { startServer, ensureSessionToken, getUnifiedApiKey, isAutoUpdateCheckEnabled, backupBeforeUpdate, outboundProxyUrl, setCatalogFallbackFetch } from './server.mjs';
+import { app, BrowserWindow, Notification, dialog, ipcMain, clipboard, nativeTheme, net, screen, shell, type Tray } from 'electron';
+import { startServer, onApprovalNeeded, ensureSessionToken, getUnifiedApiKey, isAutoUpdateCheckEnabled, backupBeforeUpdate, outboundProxyUrl, setCatalogFallbackFetch } from './server.mjs';
 import { loadConfig, saveConfig } from './config.js';
 import { installFileLogger } from './logger.js';
 import { buildTray, refreshTrayLocale, refreshTrayMenu } from './tray.js';
@@ -16,13 +16,15 @@ import { initUpdater, getUpdateState, checkForUpdates, downloadUpdate, installUp
 import { gatewayBaseUrl, parseBaseUrlKind } from './base-urls.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_PORT = 31415;
+const DEFAULT_PORT = 31416; // upstream FreeLLMAPI uses 31415; keep both able to run
 
 // Lean posture: one instance, menu-bar only. GPU stays ON — vibrancy
 // (the popover/dashboard glass) needs GPU compositing; with hardware
 // acceleration disabled, transparent windows render an opaque white.
-app.setName('FreeLLMAPI');
-app.setPath('userData', path.join(app.getPath('appData'), 'FreeLLMAPI'));
+app.setName('Local Hub');
+// Windows files notifications under this id; it must match appId in electron-builder.yml.
+if (process.platform === 'win32') app.setAppUserModelId('com.localhub.desktop');
+app.setPath('userData', path.join(app.getPath('appData'), 'LocalHub'));
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -164,6 +166,16 @@ if (!app.requestSingleInstanceLock()) {
   ipcMain.handle('freeapi:get-login-item', () => app.getLoginItemSettings().openAtLogin);
   ipcMain.handle('freeapi:set-login-item', (_e, open: boolean) => app.setLoginItemSettings({ openAtLogin: open }));
   ipcMain.handle('freeapi:quit', () => app.quit());
+  ipcMain.handle('localhub:pick-folder', async (e, start: unknown) => {
+    const options = {
+      title: 'Choose the folder the agent can work in',
+      properties: ['openDirectory' as const, 'createDirectory' as const],
+      ...(typeof start === 'string' && path.isAbsolute(start) ? { defaultPath: start } : {}),
+    };
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const res = await (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options));
+    return res.canceled ? null : (res.filePaths[0] ?? null);
+  });
   // Dashboard → the in-app updater (preload __FREEAPI_UPDATER__). Each call
   // returns the new state; progress arrives as 'freeapi:update-state' events.
   ipcMain.handle('freeapi:update-state', () => getUpdateState());
@@ -192,7 +204,7 @@ if (!app.requestSingleInstanceLock()) {
         defaultId: 1,
         cancelId: 1,
         title: 'Allow LAN access',
-        message: 'Expose FreeLLMAPI to your local network?',
+        message: 'Expose Local Hub to your local network?',
         detail:
           'The server will bind to 0.0.0.0 so other devices (Tailscale, VMs, ' +
           'phones on your Wi-Fi) can reach it at http://<this-machine-ip>:' +
@@ -231,15 +243,15 @@ if (!app.requestSingleInstanceLock()) {
 
     const choice = dialog.showMessageBoxSync({
       type: 'info',
-      title: 'FreeLLMAPI has no menu-bar icon',
-      message: 'macOS is not showing the FreeLLMAPI menu-bar icon.',
+      title: 'Local Hub has no menu-bar icon',
+      message: 'macOS is not showing the Local Hub menu-bar icon.',
       detail:
         'The app and its API are running normally, but the icon everything else ' +
         'hangs off is not being drawn, so there is nothing to click.\n\n' +
-        'To bring it back: System Settings > Menu Bar, find FreeLLMAPI and set it ' +
+        'To bring it back: System Settings > Menu Bar, find Local Hub and set it ' +
         'to Allow. On a Mac with a notch, quitting a few other menu-bar apps can ' +
         'also free up the room it needs.\n\n' +
-        'Until then, relaunching FreeLLMAPI from Finder opens the dashboard.',
+        'Until then, relaunching Local Hub from Finder opens the dashboard.',
       buttons: ['Open Dashboard', 'Continue in Background'],
       defaultId: 0,
       cancelId: 1,
@@ -316,6 +328,22 @@ if (!app.requestSingleInstanceLock()) {
       resolvedPort = port;
       saveConfig({ ...cfg, port });
       sessionToken = ensureSessionToken();
+      // Held until dismissed: a Notification that is garbage-collected loses its click handler.
+      const approvalNotes = new Set<Notification>();
+      onApprovalNeeded((run) => {
+        if (!Notification.isSupported()) return;
+        const note = new Notification({
+          title: 'Local Hub needs your OK',
+          body: `A scheduled task is waiting for your approval: ${run.task.slice(0, 140)}`,
+        });
+        approvalNotes.add(note);
+        note.on('click', () => {
+          approvalNotes.delete(note);
+          openDashboard(port, sessionToken, '/agent?tab=scheduled');
+        });
+        note.on('close', () => { approvalNotes.delete(note); });
+        note.show();
+      });
       // The server is already up, so a tray that fails to build must not take
       // the app down with it: fall back to the dashboard window (#1353).
       let tray: Tray | null = null;
@@ -334,7 +362,7 @@ if (!app.requestSingleInstanceLock()) {
       } catch (err) {
         console.warn('[desktop] could not create the tray icon:', err);
       }
-      console.log(`[desktop] FreeLLMAPI running on http://${host}:${port}${cfg.lanAccess ? ' (LAN access enabled)' : ''}`);
+      console.log(`[desktop] Local Hub running on http://${host}:${port}${cfg.lanAccess ? ' (LAN access enabled)' : ''}`);
       // A tray that macOS refuses to draw still constructs cleanly, so the only
       // way to notice is to look at where the item landed (#807).
       if (tray && process.platform === 'darwin') {
@@ -391,7 +419,7 @@ if (!app.requestSingleInstanceLock()) {
       }
     } catch (err: any) {
       dialog.showErrorBox(
-        'FreeLLMAPI failed to start',
+        'Local Hub failed to start',
         err?.message ?? String(err),
       );
       app.quit();

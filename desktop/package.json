@@ -1,13 +1,10 @@
 {
-  "name": "freellmapi-desktop",
+  "name": "localhub-desktop",
   "version": "0.16.71",
-  "description": "FreeLLMAPI desktop app: local OpenAI-compatible LLM router",
+  "description": "Local Hub: local and free cloud AI models in one app",
   "author": {
-    "name": "Tash Ahmed",
-    "email": "tashfene@gmail.com",
-    "url": "https://github.com/tashfeenahmed"
+    "name": "Local Hub"
   },
-  "homepage": "https://freellmapi.co/",
   "private": true,
   "type": "module",
   "main": "build/main.mjs",

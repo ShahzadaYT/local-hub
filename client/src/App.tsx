@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, NavLink, Link, useLocation, useNavigate } from 'react-router-dom'
 import { MutationCache, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
-import { ChevronDown, KeyRound, LogOut, Menu, MoreHorizontal, RefreshCw, Search, Settings, Sparkles } from 'lucide-react'
+import { KeyRound, LogOut, Menu, MoreHorizontal, RefreshCw, Search, Settings, Sparkles, Cpu, Home as HomeIcon, MessageSquare, ScrollText, Bot } from 'lucide-react'
 import { buttonVariants } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -22,9 +22,11 @@ import { SettingsDialog } from '@/components/settings-dialog'
 import { UpdatesDialog } from '@/components/updates-dialog'
 import { OPEN_UPDATES_EVENT } from '@/lib/updates'
 import { Toaster } from '@/components/toaster'
+import { ModelsTabs, ActivityTabs } from '@/components/section-tabs'
+import { FreeProviders } from '@/components/free-providers'
+import { WaitingBadge } from '@/components/waiting-badge'
 import { UpdateReminder } from '@/components/update-reminder'
 import { NewBuildPrompt } from '@/components/new-build-prompt'
-import { usePremium } from '@/hooks/use-premium'
 import { I18nProvider, useI18n } from '@/i18n'
 import { apiFetch, logout } from '@/lib/api'
 import { toast } from '@/lib/toast'
@@ -47,9 +49,10 @@ const MediaDetailPage = lazy(() => import('@/pages/MediaDetailPage'))
 const EmbeddingDetailPage = lazy(() => import('@/pages/EmbeddingDetailPage'))
 const AnalyticsPage = lazy(() => import('@/pages/AnalyticsPage'))
 const LogsPage = lazy(() => import('@/pages/LogsPage'))
-const PremiumPage = lazy(() => import('@/pages/PremiumPage'))
 const NotFoundPage = lazy(() => import('@/pages/NotFoundPage'))
 const AgentsPage = lazy(() => import('@/pages/AgentsPage'))
+const LocalModels = lazy(() => import('@/pages/LocalPage'))
+const HomePage = lazy(() => import('@/pages/HomePage'))
 
 // Every failed mutation surfaces as an error toast, so no action fails
 // silently. A page that already shows the failure inline can opt out with
@@ -72,13 +75,13 @@ const queryClient = new QueryClient({
   }),
 })
 
-const navItems = [
-  { to: '/models', labelKey: 'nav.models' },
-  { to: '/playground', labelKey: 'nav.playground' },
-  { to: '/keys', labelKey: 'nav.keys' },
-  { to: '/agents', labelKey: 'nav.agents' },
-  { to: '/analytics', labelKey: 'nav.analytics' },
-  { to: '/premium', labelKey: 'nav.premium' },
+// `label` is a literal for pages that live outside the translated upstream set.
+const navItems: { to: string; labelKey: string; label?: string }[] = [
+  { to: '/', labelKey: 'nav.home', label: 'Home' },
+  { to: '/models', labelKey: 'nav.models', label: 'Models' },
+  { to: '/playground', labelKey: 'nav.playground', label: 'Chat' },
+  { to: '/agent', labelKey: 'nav.agent', label: 'Agent' },
+  { to: '/activity', labelKey: 'nav.activity', label: 'Activity' },
 ]
 
 // The modality pages behind "Models"; surfaced in the nav dropdown and
@@ -106,33 +109,25 @@ const analyticsItems = [
 // chevron (desktop) / submenu (mobile) reveals the pages behind it. Keyed by the
 // nav entry's `to` so both branches below stay one lookup, not two hardcoded
 // special cases.
+// Local Hub keeps five places and no submenus: screens within a place are tabs on the page.
 const navMenus: Record<
   string,
   { ariaKey: string; items: { to: string; labelKey: string }[]; isActive: (pathname: string) => boolean }
-> = {
-  '/models': {
-    ariaKey: 'nav.modelsMenu',
-    items: modelItems,
-    isActive: (pathname) => pathname.startsWith('/models'),
-  },
-  '/analytics': {
-    ariaKey: 'nav.analyticsMenu',
-    items: analyticsItems,
-    isActive: (pathname) => pathname.startsWith('/analytics') || pathname.startsWith('/logs'),
-  },
-}
+> = {}
+void modelItems
+void analyticsItems
 
 const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform)
 
-function NavItem({ to, children }: { to: string; children: React.ReactNode }) {
+function SideLink({ to, active, children }: { to: string; active?: boolean; children: React.ReactNode }) {
   return (
     <NavLink
       to={to}
       className={({ isActive }) =>
-        `relative text-sm px-1 py-4 transition-colors ${
-          isActive
-            ? 'text-foreground after:absolute after:inset-x-0 after:-bottom-px after:h-px after:bg-foreground'
-            : 'text-muted-foreground hover:text-foreground'
+        `flex min-h-8 items-center gap-2.5 rounded-md px-2 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring ${
+          (active ?? isActive)
+            ? 'bg-sidebar-accent font-medium text-foreground'
+            : 'text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground'
         }`
       }
     >
@@ -141,11 +136,23 @@ function NavItem({ to, children }: { to: string; children: React.ReactNode }) {
   )
 }
 
+// The desktop sidebar, grouped by what you are doing. Group titles and `label`
+// are literals: they belong to the fork, outside the translated upstream set.
+const sidebarGroups: { title: string; items: { to: string; icon: typeof Search; labelKey?: string; label?: string; match?: string; exact?: boolean }[] }[] = [
+  { title: '', items: [
+    { to: '/', icon: HomeIcon, label: 'Home', exact: true },
+    { to: '/models/local', icon: Cpu, label: 'Models', match: '/models' },
+    { to: '/playground', icon: MessageSquare, label: 'Chat' },
+    { to: '/agent', icon: Bot, label: 'Agent', exact: true },
+    { to: '/activity/requests', icon: ScrollText, label: 'Activity', match: '/activity' },
+  ] },
+]
+
 function Brand() {
   return (
     <Link to="/" className="flex items-center gap-2 transition-opacity hover:opacity-70">
       <span className="inline-block size-2 rounded-full bg-foreground" />
-      <span className="font-semibold tracking-tight text-sm">FreeLLMAPI</span>
+      <span className="font-semibold tracking-tight text-sm">Local Hub</span>
     </Link>
   )
 }
@@ -266,63 +273,44 @@ function Navbar() {
     staleTime: 30_000,
   })
   const showLocalCredentials = authStatus?.hasLocalPassword !== false
-  const { data: premium, licensed, isLoading: premiumLoading, isError: premiumError } = usePremium()
-  const showUpgrade = Boolean(premium) && !licensed && !premiumLoading && !premiumError
+  // Premium is not part of Local Hub: no upgrade entry in the account menu.
+  const showUpgrade = false
 
+  const noDrag = isDesktopApp ? ({ WebkitAppRegion: 'no-drag' } as React.CSSProperties) : undefined
   return (
     <>
-      <header
-        // In macOS desktop shell the window carries vibrancy blur, so a lighter wash (45%)
-        // lets it read as glass. Everywhere else (Windows/Linux/browser), use solid wash (80%)
-        // so text and contrast stay sharp and readable.
-        className={`sticky top-0 z-40 border-b backdrop-blur ${isMacDesktop ? 'bg-background/45' : 'bg-background/80'}`}
+      <aside
+        className={`sticky top-0 z-40 hidden h-dvh w-56 shrink-0 flex-col border-e border-sidebar-border bg-sidebar md:flex ${isMacDesktop ? 'pt-9' : ''}`}
         style={isDesktopApp ? ({ WebkitAppRegion: 'drag' } as React.CSSProperties) : undefined}
       >
-        <div
-          // Physical pl: reserves macOS traffic lights only on macOS. On Windows and Linux,
-          // standard window controls sit on the top-right, so no left padding is needed.
-          className={`mx-auto flex max-w-6xl items-center px-4 sm:px-6 ${isMacDesktop ? 'pl-20 sm:pl-20' : ''}`}
-          style={isMacDesktop ? { minHeight: 52 } : undefined}
-        >
-          <Brand />
-          <nav
-            className="ms-10 hidden items-center gap-6 md:flex"
-            style={isDesktopApp ? ({ WebkitAppRegion: 'no-drag' } as React.CSSProperties) : undefined}
-          >
-            {navItems.map((item) => {
-              const menu = navMenus[item.to]
-              return menu ? (
-                // Split control: the label navigates, the chevron reveals the
-                // pages hiding behind it.
-                <div key={item.to} className="flex items-center gap-0.5">
-                  <NavItem to={item.to}>{t(item.labelKey)}</NavItem>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger
-                      aria-label={t(menu.ariaKey)}
-                      className="rounded-md p-1 text-muted-foreground transition-colors hover:text-foreground"
-                    >
-                      <ChevronDown className="size-3.5" />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="w-44">
-                      {menu.items.map((entry) => (
-                        <DropdownMenuItem key={entry.to} onClick={() => navigate(entry.to)}>
-                          {t(entry.labelKey)}
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-              ) : (
-                <NavItem key={item.to} to={item.to}>
-                  {t(item.labelKey)}
-                </NavItem>
-              )
-            })}
-          </nav>
-          <div
-            className="ms-auto hidden items-center gap-1 md:flex"
-            style={isDesktopApp ? ({ WebkitAppRegion: 'no-drag' } as React.CSSProperties) : undefined}
-          >
+        <div className="px-4 py-4"><Brand /></div>
+        <nav aria-label="Main" className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2 pb-3" style={noDrag}>
+          {sidebarGroups.map((group) => (
+            <div key={group.title}>
+              {group.title && <p className="px-2 pb-1 text-xs font-medium text-muted-foreground">{group.title}</p>}
+              <ul className="space-y-0.5">
+                {group.items.map((item) => (
+                  <li key={item.to}>
+                    <SideLink to={item.to} active={item.match ? location.pathname.startsWith(item.match) : item.exact ? location.pathname === item.to : undefined}>
+                      <item.icon className="size-4 shrink-0" aria-hidden />
+                      {item.label ?? t(item.labelKey!)}
+                      {item.to === '/agent' && <WaitingBadge />}
+                    </SideLink>
+                    {navMenus[item.match ?? ''] && location.pathname.startsWith(item.match!) && (
+                      <ul className="mt-0.5 ms-4 space-y-0.5 border-s border-sidebar-border ps-2">
+                        {navMenus[item.match!].items.map((entry) => (
+                          <li key={entry.to}><SideLink to={entry.to}>{t(entry.labelKey)}</SideLink></li>
+                        ))}
+                      </ul>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </nav>
+        <EngineChip />
+        <div className="flex items-center gap-1 border-t border-sidebar-border p-2" style={noDrag}>
             <button
               type="button"
               onClick={openCommandPalette}
@@ -357,7 +345,14 @@ function Navbar() {
                 />
               </DropdownMenuContent>
             </DropdownMenu>
-          </div>
+        </div>
+      </aside>
+      <header
+        className="sticky top-0 z-40 border-b bg-background/90 backdrop-blur md:hidden"
+        style={isDesktopApp ? ({ WebkitAppRegion: 'drag' } as React.CSSProperties) : undefined}
+      >
+        <div className={`flex items-center px-4 py-2 ${isMacDesktop ? 'pl-20' : ''}`}>
+          <Brand />
           <div className="ms-auto md:hidden">
             <DropdownMenu>
               <DropdownMenuTrigger
@@ -391,7 +386,7 @@ function Navbar() {
                         onClick={() => navigate(item.to)}
                         className={location.pathname === item.to ? 'bg-accent text-accent-foreground font-medium' : undefined}
                       >
-                        {t(item.labelKey)}
+                        {item.label ?? t(item.labelKey)}
                       </DropdownMenuItem>
                     )
                   })}
@@ -442,7 +437,7 @@ function PageBoundary({ children }: { children: ReactNode }) {
 // padded column. Only the Playground so far: its three columns run edge to edge
 // and the transcript scrolls inside its own pane, so the page must be exactly
 // as tall as what is left under the navbar — not a centred card with margins.
-const FULL_BLEED_ROUTES = new Set(['/playground'])
+const FULL_BLEED_ROUTES = new Set(['/playground', '/agent'])
 
 // The shell's content container. A full-bleed route drops the max-width and the
 // padding and becomes a flex child that fills the rest of the screen; every
@@ -463,7 +458,7 @@ function PageContainer({ children }: { children: ReactNode }) {
   const location = useLocation()
   const fullBleed = FULL_BLEED_ROUTES.has(location.pathname)
   return (
-    <main className={fullBleed ? 'flex min-h-0 flex-1 flex-col' : 'mx-auto w-full max-w-6xl px-6 py-8'}>
+    <main className={`min-w-0 ${fullBleed ? 'flex min-h-0 flex-1 flex-col' : 'mx-auto w-full max-w-5xl px-4 py-6 sm:px-8'}`}>
       {children}
     </main>
   )
@@ -474,11 +469,36 @@ function PageContainer({ children }: { children: ReactNode }) {
 // min-height alone is a floor, not a ceiling: with an indefinite shell height
 // every flex-1 container below grows with its content and the document scrolls
 // rather than the one pane (the Playground transcript) that means to.
+/** Old links such as /keys?add=groq keep their query when they move. */
+function KeepSearch({ to }: { to: string }) {
+  const { search } = useLocation()
+  return <Navigate to={`${to}${search}`} replace />
+}
+
+/** Sidebar footer: what the local engine is doing, from every page. Links to Engine. */
+function EngineChip() {
+  const { data } = useQuery<{ state: { status: string; model?: { name: string } } }>({
+    queryKey: ['engine-chip'],
+    queryFn: () => apiFetch('/api/engine'),
+    refetchInterval: q => (q.state.data?.state.status === 'loading' ? 1500 : 10_000),
+  })
+  const s = data?.state
+  if (!s) return null
+  const text = s.status === 'ready' ? s.model?.name : s.status === 'loading' ? `Loading ${s.model?.name ?? ''}…` : s.status === 'error' ? 'Model failed to start' : 'No local model'
+  const dot = s.status === 'ready' ? 'bg-primary' : s.status === 'error' ? 'bg-destructive' : s.status === 'loading' ? 'bg-amber-500 animate-pulse motion-reduce:animate-none' : 'bg-muted-foreground/40'
+  return (
+    <Link to="/models/local" className="mx-2 mb-2 flex min-w-0 items-center gap-2 rounded-md border border-sidebar-border px-2 py-1.5 text-xs hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+      <span aria-hidden className={`size-2 shrink-0 rounded-full ${dot}`} />
+      <span className="truncate font-mono" title={text}>{text}</span>
+    </Link>
+  )
+}
+
 function AppShell({ children }: { children: ReactNode }) {
   const location = useLocation()
   const fullBleed = FULL_BLEED_ROUTES.has(location.pathname)
   return (
-    <div className={`flex flex-col ${fullBleed ? 'h-dvh overflow-hidden' : 'min-h-screen'} ${isMacDesktop ? 'desktop-backdrop' : 'bg-background'}`}>
+    <div className={`flex flex-col md:flex-row ${fullBleed ? 'h-dvh overflow-hidden' : 'min-h-screen'} ${isMacDesktop ? 'desktop-backdrop' : 'bg-background'}`}>
       {children}
     </div>
   )
@@ -501,9 +521,11 @@ function App() {
                   <PageBoundary>
                     <Suspense fallback={<RouteFallback />}>
                     <Routes>
-                      <Route path="/" element={<Navigate to="/models/chat" replace />} />
-                      <Route path="/models" element={<Navigate to="/models/chat" replace />} />
-                      <Route path="/models/chat" element={<FallbackPage />} />
+                      <Route path="/" element={<HomePage />} />
+                      <Route path="/models" element={<Navigate to="/models/local" replace />} />
+                      <Route path="/models/local" element={<><ModelsTabs /><LocalModels /></>} />
+                      <Route path="/models/cloud" element={<><ModelsTabs /><FreeProviders /><KeysPage /></>} />
+                      <Route path="/models/chat" element={<><ModelsTabs /><FallbackPage /></>} />
                       <Route path="/models/chat/:id" element={<ModelDetailPage />} />
                       <Route path="/models/fusion" element={<FusionPage />} />
                       <Route path="/models/embeddings" element={<EmbeddingsPage />} />
@@ -517,15 +539,22 @@ function App() {
                       <Route path="/models/transcription/:id" element={<MediaDetailPage modality="transcription" />} />
                       <Route path="/models/search" element={<SearchPage />} />
                       <Route path="/models/decision" element={<DecisionPage />} />
-                      <Route path="/playground" element={<PlaygroundPage />} />
-                      <Route path="/keys" element={<KeysPage />} />
+                      <Route path="/playground" element={<PlaygroundPage key="chat" />} />
+                      <Route path="/agent" element={<PlaygroundPage key="agent" section="agent" />} />
+                      <Route path="/local" element={<Navigate to="/models/local" replace />} />
+                      <Route path="/setup" element={<Navigate to="/" replace />} />
+                      <Route path="/keys" element={<KeepSearch to="/models/cloud" />} />
                       <Route path="/agents" element={<AgentsPage />} />
                       <Route path="/fallback" element={<Navigate to="/models/chat" replace />} />
-                      <Route path="/analytics" element={<AnalyticsPage />} />
-                      <Route path="/logs" element={<LogsPage />} />
-                      <Route path="/premium" element={<PremiumPage />} />
+                      <Route path="/activity" element={<Navigate to="/activity/requests" replace />} />
+                      <Route path="/activity/requests" element={<><ActivityTabs /><LogsPage /></>} />
+                      <Route path="/activity/usage" element={<><ActivityTabs /><AnalyticsPage /></>} />
+                      <Route path="/activity/scheduled" element={<Navigate to="/agent?tab=scheduled" replace />} />
+                      <Route path="/analytics" element={<Navigate to="/activity/usage" replace />} />
+                      <Route path="/logs" element={<Navigate to="/activity/requests" replace />} />
+                      <Route path="/premium" element={<Navigate to="/" replace />} />
                       <Route path="/test" element={<Navigate to="/playground" replace />} />
-                      <Route path="/health" element={<Navigate to="/keys" replace />} />
+                      <Route path="/health" element={<Navigate to="/models/cloud" replace />} />
                       <Route path="*" element={<NotFoundPage />} />
                     </Routes>
                     </Suspense>

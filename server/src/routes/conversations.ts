@@ -252,6 +252,45 @@ conversationsRouter.get('/attachments/:sha', (req: Request, res: Response) => {
   res.send(attachment.data);
 });
 
+// History tab: search over titles AND message text, with the models that
+// answered each conversation and a snippet around the first hit. Done in JS over
+// the stored transcripts (a local app: hundreds of rows, not millions), so no
+// index or schema change is needed. Registered before /:id on purpose.
+conversationsRouter.get('/search', (req: Request, res: Response) => {
+  const q = String(req.query.q ?? '').trim().toLowerCase().slice(0, 200);
+  const rows = getDb().prepare(
+    'SELECT * FROM playground_conversations ORDER BY updated_at_ms DESC, id DESC',
+  ).all() as ConversationRow[];
+  const out = [];
+  for (const row of rows) {
+    const messages = parseMessages(row.messages_json) as { role?: string; content?: string; meta?: { model?: string; platform?: string } }[];
+    const models = [...new Set(messages
+      .filter(m => m.role === 'assistant' && m.meta?.model)
+      .map(m => m.meta!.model as string))];
+    let snippet = '';
+    if (q) {
+      const inTitle = row.title.toLowerCase().includes(q);
+      const hit = messages.find(m => typeof m.content === 'string' && m.content.toLowerCase().includes(q));
+      if (!inTitle && !hit) continue;
+      if (hit) {
+        const at = hit.content!.toLowerCase().indexOf(q);
+        snippet = hit.content!.slice(Math.max(0, at - 40), at + q.length + 80).replace(/\s+/g, ' ');
+      }
+    }
+    out.push({
+      id: row.id,
+      title: row.title,
+      model: row.model,
+      models,
+      messageCount: messages.length,
+      snippet,
+      createdAt: row.created_at_ms,
+      updatedAt: row.updated_at_ms,
+    });
+  }
+  res.json(out);
+});
+
 conversationsRouter.get('/:id', (req: Request, res: Response) => {
   const id = parseId(req, res);
   if (id === null) return;

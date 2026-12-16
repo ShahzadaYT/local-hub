@@ -34,7 +34,16 @@ import { readChatStream } from '@/lib/playground-stream'
 import { rememberStoredImages, resolveImagesForRequest } from '@/lib/playground-attachments'
 import { ChatImage } from '@/components/playground/chat-image'
 import { ConversationSidebar } from '@/components/playground/conversation-sidebar'
+import { readHubMode, writeHubMode } from '@/lib/hub-modes'
 import { SettingsRail } from '@/components/playground/settings-rail'
+import { AgentWorkspace } from '@/components/playground/agent-workspace'
+import { SchedulesTab } from '@/components/schedules-tab'
+import { ProjectsTab } from '@/components/projects-tab'
+import { WaitingBadge } from '@/components/waiting-badge'
+import { SkillsPanel } from '@/components/skills-panel'
+import { ExtensionsPanel } from '@/components/extensions-panel'
+import { HistoryTab } from '@/components/playground/history-tab'
+import { RecipesTab } from '@/components/playground/recipes-tab'
 import { LiquidComposer } from '@/components/playground/liquid-composer'
 import { SearchSources } from '@/components/playground/search-sources'
 import { searchContextMessage, searchProviderName, searchReadinessHint, type SearchResult } from '@/lib/search'
@@ -243,6 +252,18 @@ const SCROLL_FOLLOW_SLACK = 40
 /** localStorage key holding whether the right-hand settings rail is expanded. */
 const SETTINGS_OPEN_KEY = 'playground.settingsOpen'
 
+// Chat and Agent are two sidebar places drawn by this one page, so they share
+// the settings rail (model, routing). Each has its own tabs.
+type ChatTab = 'chat' | 'history' | 'projects' | 'recipes' | 'scheduled' | 'skills' | 'extensions'
+const SECTION_TABS: Record<'chat' | 'agent', readonly (readonly [ChatTab, string])[]> = {
+  chat: [['chat', 'Chat'], ['history', 'History']],
+  agent: [['chat', 'Agent'], ['projects', 'Projects'], ['recipes', 'Recipes'], ['scheduled', 'Scheduled'], ['skills', 'Skills'], ['extensions', 'Extensions']],
+}
+function initialTab(section: 'chat' | 'agent'): ChatTab {
+  const asked = new URLSearchParams(window.location.search).get('tab')
+  return SECTION_TABS[section].find(([id]) => id === asked)?.[0] ?? 'chat'
+}
+
 // Both rails plus the chat need room the small breakpoints do not have: three
 // columns on a phone leave the transcript a sliver. So below lg a visit starts
 // with the rails collapsed to their strips whatever a desktop session
@@ -262,7 +283,7 @@ function systemDictationHintKey(models: TranscriptionModelRow[] | undefined) {
   if (desktop.__FREEAPI_PLATFORM__ === 'win32') return 'playground.dictationWindowsShortcut'
 }
 
-export default function PlaygroundPage() {
+export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' | 'agent' }) {
   const { t } = useI18n()
   const [messages, setMessages] = useState<ChatMessage[]>([])
   // Optional system prompt for this Playground session. Client-side only:
@@ -303,6 +324,9 @@ export default function PlaygroundPage() {
   const [selectedModel, setSelectedModel] = useState<string>(
     () => localStorage.getItem('playground.model') ?? 'auto',
   )
+  // Local Hub collaboration mode; '' = the server default (Home page). Persisted, sent as x-hub-mode.
+  const [hubMode, setHubMode] = useState<string>(readHubMode)
+  const updateHubMode = (id: string) => { setHubMode(id); writeHubMode(id) }
   // Files staged for the NEXT message: images already downscaled to a data URI,
   // text-like files already decoded. Cleared on send. (#325)
   const [attachments, setAttachments] = useState<Attachment[]>([])
@@ -326,8 +350,12 @@ export default function PlaygroundPage() {
   // the first message — a fresh visit still opens on an empty transcript.
   const queryClient = useQueryClient()
   const [conversationId, setConversationId] = useState<number | null>(null)
+  // Chat | History tabs, and the Agent toggle inside Chat (no sidebar place).
+  const [tab, setTab] = useState<ChatTab>(() => initialTab(section))
+  const agentOn = section === 'agent'
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => initialRailOpen(SIDEBAR_OPEN_KEY))
-  const [settingsOpen, setSettingsOpen] = useState<boolean>(() => initialRailOpen(SETTINGS_OPEN_KEY))
+  // Model and sampling controls start closed: they are for tuning, not the first thing to see.
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(() => localStorage.getItem(SETTINGS_OPEN_KEY) === 'true' && initialRailOpen(SETTINGS_OPEN_KEY))
   // Mirrors of state the async save paths read AFTER their closure was made:
   // a stream that started before the row existed still has to save into it.
   const conversationIdRef = useRef<number | null>(null)
@@ -459,6 +487,13 @@ export default function PlaygroundPage() {
       isNew: false,
       platforms: [] as string[],
     }))
+
+  // Local Hub: GGUF models on disk. Picking one that is not running loads it on send.
+  const { data: diskModels = [] } = useQuery<{ id: string; name: string; sizeMiB: number }[]>({
+    queryKey: ['engine-disk-models'],
+    queryFn: () => apiFetch<{ models: { id: string; name: string; sizeMiB: number }[] }>('/api/engine').then(r => r.models),
+    staleTime: 30_000,
+  })
 
   // Unification is always on now (the on/off toggle was removed), so the picker
   // always collapses a model's providers into one option.
@@ -923,6 +958,9 @@ export default function PlaygroundPage() {
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' }
       if (keyData?.apiKey) headers['Authorization'] = `Bearer ${keyData.apiKey}`
+      // A model picked by name is the answer to "who answers": routing only applies to Auto.
+      const routing = selectedModel === 'auto' ? hubMode : 'off'
+      if (routing) headers['x-hub-mode'] = routing
       const base = import.meta.env.BASE_URL.replace(/\/$/, '')
 
       // Web search first, when it is on and there is a question to look up. A
@@ -1103,8 +1141,12 @@ export default function PlaygroundPage() {
   // per-provider, not global, so tier-first matches the server's preset; #135.)
   const pickerOptions = [
     { value: 'auto', label: t('playground.autoModel'), sub: '', isNew: false, platforms: [] as string[] },
-    { value: 'fusion', label: t('playground.fusionModel'), sub: '', isNew: false, platforms: [] as string[] },
+    // Upstream's multi-model "Fusion" is not the Routing Fusion; only shown to a chat already using it.
+    ...(selectedModel === 'fusion' ? [{ value: 'fusion', label: t('playground.fusionModel'), sub: '', isNew: false, platforms: [] as string[] }] : []),
     ...chainOptions,
+    ...diskModels
+      .filter(m => !modelOptions.some(o => o.value === m.id))
+      .map(m => ({ value: `local/${m.id}`, label: m.name, sub: `On this PC · ${(m.sizeMiB / 1024).toFixed(1)} GB`, isNew: false, platforms: [] as string[] })),
     ...modelOptions
       .slice()
       .sort((a, b) =>
@@ -1149,8 +1191,58 @@ export default function PlaygroundPage() {
     // behaviour are untouched by the reshuffle.
     // Every lucide icon in the three panes draws at 1.5 instead of the default
     // 2: the page is dense with small glyphs and the bold stroke read heavy.
-    <div className="flex min-h-0 flex-1 overflow-hidden [&_svg]:stroke-[1.5]">
-      <ConversationSidebar
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden [&_svg]:stroke-[1.5]">
+      <div className="flex shrink-0 items-center gap-1 border-b px-3 py-1.5">
+        <div
+          role="tablist"
+          aria-label="Chat sections"
+          className="flex min-w-0 gap-1 overflow-x-auto"
+          onKeyDown={e => {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return
+            e.preventDefault()
+            const order = SECTION_TABS[section].map(([id]) => id)
+            const at = order.indexOf(tab)
+            const next = e.key === 'Home' ? order[0] : e.key === 'End' ? order[order.length - 1] : order[Math.min(order.length - 1, Math.max(0, at + (e.key === 'ArrowRight' ? 1 : -1)))]
+            setTab(next)
+            document.getElementById(`chat-tab-${next}`)?.focus()
+          }}
+        >
+          {SECTION_TABS[section].map(([id, label]) => (
+            <button
+              key={id}
+              role="tab"
+              id={`chat-tab-${id}`}
+              aria-selected={tab === id}
+              aria-controls="chat-tabpanel"
+              tabIndex={tab === id ? 0 : -1}
+              onClick={() => setTab(id)}
+              className={`rounded-md px-3 py-1 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring ${tab === id ? 'bg-muted font-medium' : 'text-muted-foreground hover:text-foreground'}`}
+            >
+              {label}
+              {id === 'scheduled' && <span className="ms-1.5 inline-flex align-middle"><WaitingBadge /></span>}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div id="chat-tabpanel" role="tabpanel" aria-labelledby={`chat-tab-${tab}`} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {tab === 'recipes' ? (
+        <RecipesTab onSaved={refreshConversations} />
+      ) : tab === 'projects' || tab === 'scheduled' || tab === 'skills' || tab === 'extensions' ? (
+        <div className="min-h-0 flex-1 overflow-y-auto p-6">
+          <div className="mx-auto w-full max-w-3xl">
+            {tab === 'projects' ? <ProjectsTab onOpen={() => setTab('chat')} /> : tab === 'scheduled' ? <SchedulesTab onMakeRecipe={() => setTab('recipes')} /> : tab === 'skills' ? <SkillsPanel /> : <ExtensionsPanel />}
+          </div>
+        </div>
+      ) : tab === 'history' ? (
+        <HistoryTab
+          activeId={conversationId}
+          onResume={id => { handleSelectConversation(id); setTab('chat') }}
+          onRename={handleRenameConversation}
+          onDelete={handleDeleteConversation}
+        />
+      ) : (
+    <div className="flex min-h-0 flex-1 overflow-hidden">
+      {!agentOn && <ConversationSidebar
         conversations={conversations}
         activeId={conversationId}
         open={sidebarOpen}
@@ -1159,9 +1251,12 @@ export default function PlaygroundPage() {
         onSelect={handleSelectConversation}
         onRename={handleRenameConversation}
         onDelete={handleDeleteConversation}
-      />
+      />}
 
       <div className="flex min-w-0 flex-1 flex-col">
+        {agentOn ? (
+          <AgentWorkspace model={selectedModel} mode={selectedModel === 'auto' ? hubMode : 'off'} onSaved={refreshConversations} />
+        ) : (<>
         <div ref={transcriptRef} className="min-h-0 flex-1 overflow-y-auto p-6">
           {/* The chat sits in a centred column; the composer below shares its width. */}
           <div className="mx-auto h-full w-full max-w-3xl space-y-4">
@@ -1416,6 +1511,7 @@ export default function PlaygroundPage() {
             }}
           />
         </div>
+        </>)}
       </div>
 
       {/* Last column, and last in the DOM on purpose: the system prompt textarea
@@ -1439,6 +1535,8 @@ export default function PlaygroundPage() {
         modelValue={selectedModel}
         modelOptions={pickerOptions}
         onSelectModel={pickModel}
+        hubMode={hubMode}
+        onHubModeChange={id => { updateHubMode(id); if (selectedModel !== 'auto') pickModel('auto') }}
         noModels={availableModels.length === 0}
         dictationValue={dictationModel}
         dictationOptions={dictationOptions}
@@ -1457,6 +1555,9 @@ export default function PlaygroundPage() {
         webSearchChain={usableEngines.map(e => e.displayName).join(' → ')}
       />
       )}
+    </div>
+      )}
+      </div>
     </div>
   )
 }

@@ -11,7 +11,6 @@ import { getAppVersion } from '../lib/app-version.js';
 import {
   buildWrappedVideoPayload,
   wrappedAvailability,
-  WRAPPED_VIDEO_SERVICE_DEFAULT,
   WRAPPED_VIDEO_YEAR,
   type WrappedVideoPayload,
 } from '../lib/wrapped-video.js';
@@ -886,9 +885,13 @@ interface StoredWrappedVideo {
   createdAt: string;
 }
 
+/** Wrapped is on only when a service URL is configured: without one it reports inactive and no card shows. */
+const wrappedState = () => { const a = wrappedAvailability(process.env, new Date()); return wrappedServiceBase() ? a : { ...a, active: false }; };
+
+/** The "Wrapped" video service gets your usage numbers: Local Hub never calls one unless WRAPPED_SERVICE_URL is set. */
 function wrappedServiceBase(): string {
-  const raw = (process.env.WRAPPED_SERVICE_URL || WRAPPED_VIDEO_SERVICE_DEFAULT).trim().replace(/\/+$/, '');
-  return /^https?:\/\/[^\s/]+$/.test(raw) ? raw : WRAPPED_VIDEO_SERVICE_DEFAULT;
+  const raw = (process.env.WRAPPED_SERVICE_URL ?? '').trim().replace(/\/+$/, '');
+  return /^https?:\/\/[^\s/]+$/.test(raw) ? raw : '';
 }
 
 function wrappedInstallId(create: boolean): string {
@@ -983,7 +986,7 @@ function publicVideo(v: StoredWrappedVideo | null) {
 
 // Whether the dashboard shows the Wrapped button (December only by default).
 analyticsRouter.get('/wrapped/status', (_req: Request, res: Response) => {
-  res.json(wrappedAvailability(process.env, new Date()));
+  res.json(wrappedState());
 });
 
 const firstLocale = (value: unknown): string | null =>
@@ -991,7 +994,7 @@ const firstLocale = (value: unknown): string | null =>
 
 // What would be sent, plus the video already made from this install (if any).
 analyticsRouter.get('/wrapped/video/preview', (req: Request, res: Response) => {
-  if (!wrappedAvailability(process.env, new Date()).active) {
+  if (!wrappedState().active) {
     res.status(404).json({ error: 'Wrapped is not active' });
     return;
   }
@@ -1001,7 +1004,7 @@ analyticsRouter.get('/wrapped/video/preview', (req: Request, res: Response) => {
 
 // Send the numbers and queue the video.
 analyticsRouter.post('/wrapped/video', async (req: Request, res: Response) => {
-  if (!wrappedAvailability(process.env, new Date()).active) {
+  if (!wrappedState().active) {
     res.status(404).json({ error: 'Wrapped is not active' });
     return;
   }
@@ -1060,6 +1063,7 @@ analyticsRouter.get('/wrapped/video/status', async (_req: Request, res: Response
     res.json({ video: null });
     return;
   }
+  if (!wrappedServiceBase()) { res.json({ video: null }); return; }
   try {
     const upstream = await fetch(`${wrappedServiceBase()}/v1/wrapped/${v.id}`, {
       headers: { Authorization: `Bearer ${v.ownerKey}` },

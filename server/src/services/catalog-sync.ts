@@ -74,6 +74,15 @@ const SETTING_APPLIED_JSON = 'catalog_applied_json';
 const SETTING_LAST_SYNC_MS = 'catalog_last_sync_ms';
 const SETTING_LAST_ERROR = 'catalog_last_error';
 
+/**
+ * Local Hub does not contact the FreeLLMAPI catalog or license service. Updates from a
+ * catalog server happen only when someone points CATALOG_BASE_URL at one (or sets
+ * LOCALHUB_CATALOG=on to use the default host); otherwise nothing leaves this machine.
+ */
+export function catalogEnabled(): boolean {
+  return process.env.CATALOG_BASE_URL !== undefined || process.env.LOCALHUB_CATALOG === 'on';
+}
+
 export function catalogBaseUrl(): string {
   return (process.env.CATALOG_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/$/, '');
 }
@@ -106,6 +115,7 @@ function describeFetchError(err: unknown): string {
  * retries once through it.
  */
 export async function catalogFetch(input: string | URL, init?: RequestInit): Promise<Response> {
+  if (!catalogEnabled()) throw new Error('catalog service calls are switched off in Local Hub');
   try {
     return await fetch(input, init);
   } catch (err) {
@@ -1165,6 +1175,7 @@ function applyCatalogInner(db: Db, catalog: Catalog): NonNullable<SyncResult['co
  * added or removed, where the tier can change without the version changing.
  */
 export async function syncCatalog(force = false): Promise<SyncResult> {
+  if (!catalogEnabled()) return { ok: true, action: 'up_to_date', detail: 'Catalog updates are switched off in Local Hub.' };
   const db = getDb();
   const key = getSetting(SETTING_LICENSE_KEY);
   const applied = getSetting(SETTING_APPLIED_VERSION);
@@ -1264,6 +1275,7 @@ export interface LicenseActivation {
  * POST /api/premium/key and declarative `license` config.
  */
 export async function validateLicenseKey(key: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<LicenseActivation | null> {
+  if (!catalogEnabled()) return null;
   try {
     const res = await catalogFetch(`${catalogBaseUrl()}/v1/license/activate`, {
       method: 'POST',
@@ -1302,7 +1314,7 @@ export async function storeActivatedLicense(key: string, activation: LicenseActi
 /** Revalidate the stored license against the catalog service and cache the result. */
 export async function refreshLicenseStatus(): Promise<LicenseStatus | null> {
   const key = getSetting(SETTING_LICENSE_KEY);
-  if (!key) return null;
+  if (!key || !catalogEnabled()) return null;
   try {
     const res = await catalogFetch(`${catalogBaseUrl()}/v1/license/check`, {
       headers: { Authorization: `Bearer ${key}` },
@@ -1396,6 +1408,10 @@ export function startCatalogSync(scheduler: Scheduler): void {
     return;
   }
   reapplyCachedCatalog();
+  if (!catalogEnabled()) {
+    console.log('[catalog-sync] off: Local Hub does not contact a catalog server (set CATALOG_BASE_URL to use one)');
+    return;
+  }
   let failures = 0;
   const run = async () => {
     cancelRetryTimer?.();
