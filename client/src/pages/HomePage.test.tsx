@@ -41,7 +41,7 @@ async function show() {
   await act(async () => {
     root.render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><HomePage /></MemoryRouter></QueryClientProvider>)
   })
-  await act(async () => { await new Promise(r => setTimeout(r, 30)) })
+  await act(async () => { await new Promise(r => setTimeout(r, 250)) })
 }
 
 describe('HomePage', () => {

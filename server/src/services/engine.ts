@@ -28,6 +28,7 @@ export interface GgufModel {
   maxContext: number;
   /** KV cache bytes per token (f16), from the GGUF header; absent when the header does not say. */
   kvBytesPerToken?: number;
+  sampling?: GgufSampling;
   /** Mixture-of-experts model: its expert weights can stay in RAM. */
   moe?: boolean;
   /** Vision projector next to the model (sizeMiB includes it). */
@@ -78,7 +79,9 @@ function engineEnv(engine: string): NodeJS.ProcessEnv {
 // ── models on disk ──────────────────────────────────────────────────────────
 
 /** Read the few GGUF header facts needed. */
-export interface GgufMeta { arch: string; layers: number; context: number; kvBytesPerToken?: number; expertCount?: number }
+/** Sampling values the model's maker recommends, when the converter put them in the file (general.sampling.*). */
+export interface GgufSampling { temp?: number; top_p?: number; top_k?: number; min_p?: number }
+export interface GgufMeta { arch: string; layers: number; context: number; kvBytesPerToken?: number; expertCount?: number; sampling?: GgufSampling }
 export function readGgufMeta(file: string): GgufMeta | null {
   let fd: number;
   try { fd = fs.openSync(file, 'r'); } catch { return null; }
@@ -114,7 +117,12 @@ function parseGguf(fd: number, size: number): GgufMeta | null {
     const every = Number(kv[`${arch}.full_attention_interval`] ?? 1) || 1; // hybrid models cache only some layers
     const kvBytesPerToken = kvHeads && keyLen ? Math.round((perLayer ? 1 : layers / every) * kvHeads * (keyLen + valLen) * 2) : undefined;
     const expertCount = Number(kv[`${arch}.expert_count`] ?? 0);
-    return { arch, layers, context, ...(kvBytesPerToken ? { kvBytesPerToken } : {}), ...(expertCount > 1 ? { expertCount } : {}) };
+    const sampling: GgufSampling = {};
+    for (const k of ['temp', 'top_p', 'top_k', 'min_p'] as const) {
+      const v = kv[`general.sampling.${k}`];
+      if (typeof v === 'number' && Number.isFinite(v)) sampling[k] = Math.round(v * 1000) / 1000;
+    }
+    return { arch, layers, context, ...(kvBytesPerToken ? { kvBytesPerToken } : {}), ...(expertCount > 1 ? { expertCount } : {}), ...(Object.keys(sampling).length ? { sampling } : {}) };
   };
   try {
     const count = Number(buf.readBigUInt64LE(16));
@@ -138,6 +146,8 @@ function parseGguf(fd: number, size: number): GgufMeta | null {
       }
       const at = off; off += sizes[type] ?? 0;
       if (type === 4) return buf.readUInt32LE(at);
+      if (type === 5) return buf.readInt32LE(at);
+      if (type === 6) return buf.readFloatLE(at);
       if (type === 10) return Number(buf.readBigUInt64LE(at));
       return undefined;
     };
@@ -259,6 +269,7 @@ export function scanModels(folders: string[], maxDepth = 6): GgufModel[] {
         maxContext: meta.context,
         ...(meta.kvBytesPerToken ? { kvBytesPerToken: meta.kvBytesPerToken } : {}),
         ...(meta.expertCount ? { moe: true } : {}),
+        ...(meta.sampling ? { sampling: meta.sampling } : {}),
       });
     }
   };
@@ -329,6 +340,8 @@ export interface RunSettings {
   gpuLayers?: number;
   threads?: number;
   batch?: number;
+  /** Whether the model thinks before it answers; absent = the model's own default. */
+  thinking?: 'on' | 'off';
 }
 const KV_SCALE = { f16: 1, q8_0: 0.53, q4_0: 0.28 } as const;
 /** Share of a MoE model's file that is expert weights; 0.8 matches the Qwen4 35B-A3B measurements (290 MiB per layer). */
@@ -337,6 +350,7 @@ const EXPERT_SHARE = 0.8;
 export function normalizeSettings(s: RunSettings | undefined): RunSettings {
   const out: RunSettings = {};
   if (s?.kv && s.kv !== 'f16' && s.kv in KV_SCALE) out.kv = s.kv;
+  if (s?.thinking === 'on' || s?.thinking === 'off') out.thinking = s.thinking;
   for (const k of ['moeCpuLayers', 'gpuLayers', 'threads', 'batch'] as const) {
     const v = Number(s?.[k]);
     if (Number.isFinite(v) && (v > 0 || k === 'gpuLayers') && s?.[k] !== undefined) out[k] = Math.round(v);
@@ -498,6 +512,29 @@ function saveChoice(id: string, choice: { context: number; allowPartial?: boolea
   try { all = JSON.parse(getSetting('hub_model_choices') || '{}'); } catch { /* reset */ }
   all[id] = choice;
   setSetting('hub_model_choices', JSON.stringify(all));
+}
+
+export interface Recommendation { context: number; settings: RunSettings; allowPartial: boolean; fits: boolean; why: string }
+
+/**
+ * The settings to suggest for a model on this PC: the largest useful context that fits
+ * in GPU memory, then the same with an 8-bit cache, then partly on the CPU.
+ */
+export function recommendSettings(model: GgufModel, purpose: 'chat' | 'agent', freeMiB: number | null): Recommendation {
+  const wanted = (purpose === 'agent' ? [32768, 16384, 8192] : [16384, 8192, 4096]).map(c => Math.min(c, model.maxContext));
+  const k = (c: number) => `${Math.round(c / 1024)}k`;
+  const what = purpose === 'agent' ? 'enough to read files and keep track of a job' : 'enough for a long conversation';
+  if (freeMiB === null) return { context: wanted.at(-1)!, settings: {}, allowPartial: true, fits: false, why: `${k(wanted.at(-1)!)} context. Graphics memory could not be read, so this stays small.` };
+  for (const context of wanted) {
+    for (const settings of [{}, { kv: 'q8_0' as const }]) {
+      if (planModel(model, context, freeMiB, settings).fits) {
+        return { context, settings, allowPartial: false, fits: true, why: `${k(context)} context, ${what}. Fits fully on your graphics card${settings.kv ? ' with a compact memory cache' : ''}.` };
+      }
+    }
+  }
+  const context = wanted.at(-2) ?? wanted[0]!;
+  const auto = suggestSettings(model, context, freeMiB, freeRamMiB());
+  return { context, settings: auto.settings, allowPartial: true, fits: false, why: `${k(context)} context. This model is bigger than your free graphics memory, so part of it runs on the processor. It works, more slowly.` };
 }
 
 // Every named chat request asks "is this a local model?": walk the folders at most every 10 s.
@@ -712,7 +749,7 @@ export async function loadModel(db: Db, req: LoadRequest, logFile: string, ready
   const settings = normalizeSettings(req.settings ?? savedChoice(model.id).settings);
   req = { ...req, settings };
 
-  const same = () => state.model?.path === model.path && state.context === context && (state.status === 'loading' || state.status === 'ready');
+  const same = () => state.model?.path === model.path && state.context === context && loadedSettings === JSON.stringify(settings) && (state.status === 'loading' || state.status === 'ready');
   const otherLoading = () => state.status === 'loading' && !same();
   if (same()) return state;
   if (otherLoading()) {
@@ -776,12 +813,29 @@ const notEnough = (plan: ReturnType<typeof planLoad>, freeMiB: number) => new Lo
 const CONTEXT_FLOOR = 4096;
 const MEMORY_FAILURE = /out of memory|failed to allocate|cudaMalloc failed|unable to allocate|OutOfDeviceMemory/i;
 
+/** llama.cpp's reason for refusing a model, in words that say what to do about it. Null when the log says nothing we recognise. */
+export function explainLoadFailure(log: string): string | null {
+  if (/invalid ggml type|unknown ggml type/i.test(log)) return 'This model is saved in a custom format that this engine cannot read. Its maker usually provides their own version of llama.cpp for it. Pick another model, or download a standard version of this one (for example Q4_K_M).';
+  if (/unknown model architecture/i.test(log)) return 'This model is too new, or too unusual, for the engine on this PC. Update the engine or pick another model.';
+  if (/out of memory|cudaMalloc failed|failed to allocate/i.test(log)) return 'There was not enough memory to load this model. Press "Use recommended", pick a smaller context, or close other programs that use the graphics card.';
+  return null;
+}
+
+/** The run settings of the model being loaded or running: asking for different ones means a reload. */
+let loadedSettings = '';
+
 function start(db: Db, engine: string, model: GgufModel, req: LoadRequest, context: number, gpuLayers: number, gpu: Gpu | null, logFile: string, readyTimeoutMs: number, note?: string): EngineState {
   const args = [
     '-m', model.path, '-c', String(context), '-ngl', String(gpuLayers), '--parallel', '1', '--jinja',
     '--alias', model.id, '--host', '127.0.0.1', '--port', String(PORT), '--api-key', engineKey(),
   ];
   const s = normalizeSettings(req.settings);
+  loadedSettings = JSON.stringify(s);
+  if (s.thinking) args.push('--reasoning', s.thinking);
+  if (model.sampling?.temp !== undefined) args.push('--temp', String(model.sampling.temp));
+  if (model.sampling?.top_p !== undefined) args.push('--top-p', String(model.sampling.top_p));
+  if (model.sampling?.top_k !== undefined) args.push('--top-k', String(model.sampling.top_k));
+  if (model.sampling?.min_p !== undefined) args.push('--min-p', String(model.sampling.min_p));
   if (s.kv) args.push('-fa', 'on', '-ctk', s.kv, '-ctv', s.kv);
   if (s.moeCpuLayers) args.push('--n-cpu-moe', String(s.moeCpuLayers));
   if (s.threads) args.push('-t', String(s.threads));
@@ -824,7 +878,9 @@ function start(db: Db, engine: string, model: GgufModel, req: LoadRequest, conte
         `The GPU ran out of memory at ${Math.round(context / 1024)}k context, so it was lowered to ${Math.round(half / 1024)}k.`);
       return;
     }
-    fail(`engine stopped (exit ${code}). ${tail}`);
+    let whole = tail;
+    try { whole = fs.readFileSync(logFile, 'utf8'); } catch { /* keep the tail */ }
+    fail(explainLoadFailure(whole) ?? `engine stopped (exit ${code}). ${tail}`);
     db.prepare('UPDATE api_keys SET enabled = 0 WHERE base_url = ?').run(baseUrl());
   });
 

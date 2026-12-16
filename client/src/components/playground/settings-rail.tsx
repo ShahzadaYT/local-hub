@@ -72,6 +72,8 @@ export interface SettingsRailProps {
   onSelectModel: (value: string) => void
   /** Local Hub collaboration mode ('' = off); sent as x-hub-mode. */
   hubMode?: string
+  /** How the chosen model on this PC runs (context, thinking); drawn right under Model. */
+  localSettings?: React.ReactNode
   onHubModeChange?: (value: string) => void
   /** Shown under the picker when no platform has an enabled key yet. */
   noModels: boolean
@@ -290,6 +292,7 @@ export function SettingsRail({
   modelOptions,
   onSelectModel,
   hubMode,
+  localSettings,
   onHubModeChange,
   dictationValue,
   dictationOptions,
@@ -378,6 +381,8 @@ export function SettingsRail({
               }
             />
           </div>
+
+          {localSettings}
 
           {onHubModeChange && (
             <div className="space-y-1.5">

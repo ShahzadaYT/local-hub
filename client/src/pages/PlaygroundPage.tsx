@@ -40,6 +40,8 @@ import { AgentWorkspace } from '@/components/playground/agent-workspace'
 import { SchedulesTab } from '@/components/schedules-tab'
 import { ProjectsTab } from '@/components/projects-tab'
 import { WaitingBadge } from '@/components/waiting-badge'
+import { ModelSwitcher } from '@/components/playground/model-switcher'
+import { LocalModelSettings } from '@/components/playground/local-model-settings'
 import { SkillsPanel } from '@/components/skills-panel'
 import { ExtensionsPanel } from '@/components/extensions-panel'
 import { HistoryTab } from '@/components/playground/history-tab'
@@ -1223,6 +1225,7 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
             </button>
           ))}
         </div>
+        <ModelSwitcher value={selectedModel} options={pickerOptions} onPick={pickModel} />
       </div>
       <div id="chat-tabpanel" role="tabpanel" aria-labelledby={`chat-tab-${tab}`} className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {tab === 'recipes' ? (
@@ -1536,6 +1539,7 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
         modelOptions={pickerOptions}
         onSelectModel={pickModel}
         hubMode={hubMode}
+        localSettings={<LocalModelSettings model={selectedModel} purpose={section} />}
         onHubModeChange={id => { updateHubMode(id); if (selectedModel !== 'auto') pickModel('auto') }}
         noModels={availableModels.length === 0}
         dictationValue={dictationModel}

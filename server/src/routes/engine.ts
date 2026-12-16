@@ -8,7 +8,7 @@ import { loadConfig } from '../lib/config.js';
 import { LocalLaneError } from '../services/local-lane.js';
 import { verifiedManifest } from '../services/hf-models.js';
 import {
-  engineBaseUrl, engineState, findEngine, setIdleMinutes, loadModel, modelFolders, planModel, readGpu, readGpuCached, scanModelsCached, scanFolder, reapOrphan, savedChoice, suggestSettings, freeRamMiB, reclaimableMiB, scanModels, setExtraFolders, unloadModel,
+  engineBaseUrl, engineState, findEngine, setIdleMinutes, loadModel, modelFolders, planModel, readGpu, readGpuCached, scanModelsCached, scanFolder, recommendSettings, reapOrphan, savedChoice, suggestSettings, freeRamMiB, reclaimableMiB, scanModels, setExtraFolders, unloadModel,
 } from '../services/engine.js';
 
 export const engineRouter = Router();
@@ -20,6 +20,7 @@ const settingsSchema = z.object({
   gpuLayers: z.number().int().min(0).max(512).optional(),
   threads: z.number().int().min(1).max(256).optional(),
   batch: z.number().int().min(32).max(16384).optional(),
+  thinking: z.enum(['on', 'off']).optional(),
 });
 
 const logFile = () => {
@@ -78,6 +79,26 @@ engineRouter.post('/estimate', async (req: Request, res: Response) => {
     if (body.data.auto) { res.json({ gpu, ramFreeMiB: ram, ...suggestSettings(model, context, free, ram) }); return; }
     const plan = planModel(model, context, free, body.data.settings);
     res.json({ gpu, ramFreeMiB: ram, context, settings: body.data.settings ?? {}, plan, ramOk: plan.ramMiB <= ram * 0.9, notes: [] });
+  } catch (err) { fail(res, err); }
+});
+
+// GET /api/engine/recommend?id=&purpose=chat|agent: what to run a model with on this PC, and what it runs with now.
+engineRouter.get('/recommend', async (req: Request, res: Response) => {
+  try {
+    const id = String(req.query.id ?? '').replace(/^local\//, '');
+    const state = engineState();
+    const model = scanModelsCached().find(m => m.id === (id || state.model?.id));
+    if (!model) { res.json({ model: null }); return; }
+    const gpu = await readGpuCached();
+    const saved = savedChoice(model.id);
+    res.json({
+      model: { id: model.id, name: model.name, path: model.path, maxContext: model.maxContext, sizeMiB: model.sizeMiB },
+      loaded: state.status === 'ready' && state.model?.id === model.id,
+      loading: state.status === 'loading' && state.model?.id === model.id,
+      current: { context: saved.context ?? null, settings: saved.settings ?? {} },
+      sampling: model.sampling ?? null,
+      recommended: recommendSettings(model, req.query.purpose === 'agent' ? 'agent' : 'chat', gpu ? gpu.freeMiB + reclaimableMiB() : null),
+    });
   } catch (err) { fail(res, err); }
 });
 
