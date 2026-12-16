@@ -95,6 +95,39 @@ const run = (o: Partial<AgentRun> = {}): AgentRun => ({
 })
 
 describe('AgentPanel', () => {
+  it('an edit shows what is there now and what it will become', async () => {
+    const r = run({ steps: [{ id: 1, kind: 'tool', at: 1, tool: 'edit_file', args: { path: 'cart.py', old_text: 'return a - b', new_text: 'return a * b' }, needsApproval: true, status: 'pending' }] })
+    apiFetchMock.mockImplementation(async (u: string) => (u === '/api/agent/runs/r1' ? r : []))
+    await mount(<AgentPanel model="auto" mode="" onSaved={() => {}} attach={{ runId: 'r1' }} />)
+    await act(async () => { await new Promise(x => setTimeout(x, 80)) })
+    expect(container.textContent).toContain('Change cart.py?')
+    expect(container.textContent).toContain('return a - b')
+    expect(container.textContent).toContain('return a * b')
+  })
+
+  it('a cloud hand-over says what will leave the PC, with both ways out', async () => {
+    const r = run({ steps: [{ id: 1, kind: 'tool', at: 1, tool: 'use_cloud', args: { reason: 'The model could not answer: context full' }, needsApproval: true, status: 'pending' }] })
+    apiFetchMock.mockImplementation(async (u: string) => (u === '/api/agent/runs/r1' ? r : []))
+    await mount(<AgentPanel model="auto" mode="" onSaved={() => {}} attach={{ runId: 'r1' }} />)
+    await act(async () => { await new Promise(x => setTimeout(x, 80)) })
+    expect(container.textContent).toContain('Let a cloud model finish this?')
+    expect(container.textContent).toContain('may log it')
+    expect(btn('Use cloud')).toBeTruthy()
+    expect(btn('Keep it local')).toBeTruthy()
+  })
+
+  it('a finished run that changed files offers Undo and calls it', async () => {
+    const r = run({ status: 'done', changed: ['notes.md'], steps: [{ id: 1, kind: 'final', at: 1, text: 'Done.' }] })
+    apiFetchMock.mockImplementation(async (u: string) => (u === '/api/agent/runs/r1' ? r : u === '/api/agent/runs/r1/undo' ? { restored: ['notes.md'], skipped: [] } : { id: 1 }))
+    await mount(<AgentPanel model="auto" mode="" onSaved={() => {}} attach={{ runId: 'r1' }} />)
+    await act(async () => { await new Promise(x => setTimeout(x, 80)) })
+    expect(container.textContent).toContain('1 file changed')
+    await click(btn('Undo changes'))
+    await act(async () => { await new Promise(x => setTimeout(x, 80)) })
+    expect(apiFetchMock.mock.calls.some(c => c[0] === '/api/agent/runs/r1/undo')).toBe(true)
+    expect(container.textContent).toContain('Changes undone')
+  })
+
   it('a finished run takes a reply, sent as a follow-up to it', async () => {
     apiFetchMock.mockImplementation(async (u: string, o?: RequestInit) => {
       if (u === '/api/agent/runs') return JSON.parse(o!.body as string).followUp

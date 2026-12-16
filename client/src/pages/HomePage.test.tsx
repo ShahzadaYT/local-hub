@@ -61,7 +61,7 @@ describe('HomePage', () => {
   it('is the status screen once both are there: what runs, the switch, the cloud backup, a test', async () => {
     await show()
     const text = container.textContent ?? ''
-    expect(text).toContain('What is running, and where answers come from.')
+    expect(text).toContain('What is running, and where answers come from')
     expect(text).toContain('Local answers, cloud checks')
     expect(text).toContain('Cloud answers, local checks')
     expect(text).toContain('Cloud: 2 provider keys active.')

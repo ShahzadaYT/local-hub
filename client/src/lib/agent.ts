@@ -3,6 +3,16 @@ import { apiFetch } from './api'
 
 export type RunStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'limit' | 'error'
 
+/** When the chosen model hits a limit: ask to continue on a cloud model, just do it, or stop. */
+export type CloudHelp = 'ask' | 'auto' | 'off'
+export const CLOUD_HELP_KEY = 'agent.cloudHelp'
+export function readCloudHelp(): CloudHelp {
+  try {
+    const v = localStorage.getItem(CLOUD_HELP_KEY)
+    return v === 'auto' || v === 'off' ? v : 'ask'
+  } catch { return 'ask' }
+}
+
 export interface AgentStep {
   id: number
   kind: 'model' | 'tool' | 'final' | 'error'
@@ -27,6 +37,11 @@ export interface AgentRun {
   skills?: string[]
   /** id of the first run in the conversation */
   root?: string
+  /** a cloud model took this run over */
+  onCloud?: boolean
+  /** files this run created or changed */
+  changed?: string[]
+  undone?: boolean
   steps: AgentStep[]
 }
 
@@ -37,11 +52,13 @@ export const deleteAgentThread = (id: string) => apiFetch<{ success: boolean }>(
 
 export const isActive = (s: RunStatus) => s === 'running' || s === 'waiting'
 
-export const startAgentRun = (body: { task: string; folder: string; model?: string; mode?: string; maxSteps?: number; allowWeb?: boolean; skills?: string[]; followUp?: string }) =>
+export const startAgentRun = (body: { task: string; folder: string; model?: string; mode?: string; maxSteps?: number; allowWeb?: boolean; skills?: string[]; followUp?: string; cloudHelp?: CloudHelp }) =>
   apiFetch<AgentRun>('/api/agent/runs', { method: 'POST', body: JSON.stringify(body) })
 export const getAgentRun = (id: string) => apiFetch<AgentRun>(`/api/agent/runs/${id}`)
 export const approveAgentStep = (id: string, stepId: number, approve: boolean) =>
   apiFetch<{ success: boolean }>(`/api/agent/runs/${id}/approve`, { method: 'POST', body: JSON.stringify({ stepId, approve }) })
+export const undoAgentRun = (id: string) =>
+  apiFetch<{ restored: string[]; skipped: string[] }>(`/api/agent/runs/${id}/undo`, { method: 'POST', body: '{}' })
 export const stopAgentRun = (id: string) =>
   apiFetch<{ success: boolean }>(`/api/agent/runs/${id}/stop`, { method: 'POST', body: '{}' })
 
@@ -52,6 +69,9 @@ export function describeStep(s: AgentStep): string {
   const a = s.args ?? {}
   switch (s.tool) {
     case 'write_file': return `Write ${String(a.path ?? '?')}`
+    case 'edit_file': return `Change ${String(a.path ?? '?')}`
+    case 'search_files': return `Search the folder for “${String(a.query ?? '?')}”`
+    case 'use_cloud': return 'Hand over to a cloud model'
     case 'run_command': return `Run: ${String(a.command ?? '?')}`
     case 'read_file': return `Read ${String(a.path ?? '?')}`
     case 'list_folder': return `List ${String(a.path ?? '.')}`

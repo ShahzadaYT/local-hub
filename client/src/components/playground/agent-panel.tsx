@@ -1,90 +1,196 @@
 import { useEffect, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, Check, FolderOpen, Square, X } from 'lucide-react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  ArrowUp, Bug, Check, Cloud, Copy, FileText, FolderOpen, FolderTree, Globe, Pencil, Puzzle, Search, Sparkles, Square, SquareTerminal, Undo2, X,
+  type LucideIcon,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { Markdown } from '@/components/markdown'
 import { ChooseFolderButton } from '@/components/choose-folder-button'
 import { toast } from '@/lib/toast'
 import { shortModel } from '@/lib/history'
 import { listSkills } from '@/lib/skills'
 import { createConversation, updateConversation, type ChatMessage } from '@/lib/playground-conversations'
 import {
-  FOLDER_KEY, STATUS_LABEL, approveAgentStep, commandWarnings, describeStep, getAgentRun, isActive, runModel, runToMarkdown,
-  startAgentRun, stopAgentRun, type AgentRun, type AgentStep,
+  CLOUD_HELP_KEY, FOLDER_KEY, STATUS_LABEL, approveAgentStep, commandWarnings, describeStep, getAgentRun, isActive, readCloudHelp,
+  runModel, runToMarkdown, startAgentRun, stopAgentRun, undoAgentRun, type AgentRun, type AgentStep, type CloudHelp,
 } from '@/lib/agent'
 
-// The agent lives inside Chat: pick a working folder, say what to do, watch the
-// step log, approve each write or command, press Stop at any time. Writes and
+// The Agent page's conversation: pick a folder, say what to do, watch each step,
+// approve every write, edit and command, undo the changes afterwards. Writes and
 // commands ALWAYS wait here; there is no auto-approve control, deliberately.
-// The run goes through the hub's own endpoint with the model and answer mode
-// chosen in the settings rail.
 
-const TONE: Record<AgentRun['status'], string> = {
-  running: 'bg-primary/15 text-primary',
-  waiting: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
-  done: 'bg-muted text-foreground',
-  stopped: 'bg-muted text-muted-foreground',
-  limit: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
-  error: 'bg-destructive/15 text-destructive',
+const DOT: Record<AgentRun['status'], string> = {
+  running: 'bg-primary animate-pulse motion-reduce:animate-none',
+  waiting: 'bg-amber-500',
+  done: 'bg-primary',
+  stopped: 'bg-muted-foreground/50',
+  limit: 'bg-amber-500',
+  error: 'bg-destructive',
 }
+
+const STARTERS: { icon: LucideIcon; title: string; task: string }[] = [
+  { icon: FileText, title: 'Summarise these files', task: 'Read the files in this folder and write summary.md with the main points of each one.' },
+  { icon: Search, title: 'Find something', task: 'Search this folder for ' },
+  { icon: FolderTree, title: 'Explain this folder', task: 'Look through this folder and tell me in plain words what is in it and how it is organised. Do not change anything.' },
+  { icon: Bug, title: 'Fix a problem', task: 'Something in this project is broken: ' },
+]
+
+function question(step: AgentStep): string {
+  const a = step.args ?? {}
+  switch (step.tool) {
+    case 'run_command': return 'Run this command?'
+    case 'edit_file': return `Change ${String(a.path ?? '?')}?`
+    case 'web_search': return 'Search the web for this?'
+    case 'fetch_url': return 'Open this web page?'
+    case 'use_cloud': return 'Let a cloud model finish this?'
+    case 'write_file': return `Write ${String(a.path ?? '?')}?`
+    default: return `Call extension tool ${step.tool?.replace(/^ext_/, '')}?`
+  }
+}
+
+const codeBox = 'mt-2 max-h-48 overflow-auto rounded-lg p-2.5 font-mono text-xs whitespace-pre-wrap break-all'
 
 function ApprovalCard({ step, onAnswer, busy }: { step: AgentStep; onAnswer: (ok: boolean) => void; busy: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => { ref.current?.focus() }, [step.id])
   const a = step.args ?? {}
-  const isCmd = step.tool === 'run_command'
-  const isExt = !!step.tool?.startsWith('ext_')
-  const isWeb = step.tool === 'web_search' || step.tool === 'fetch_url'
+  const tool = step.tool ?? ''
+  const cloud = tool === 'use_cloud'
   return (
     <div
       ref={ref}
       tabIndex={-1}
       role="group"
       aria-label="Approval needed"
-      className="rounded-md border border-amber-500/50 bg-amber-500/5 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="rounded-xl border border-amber-500/50 bg-amber-500/5 p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
-      <p className="text-sm font-medium">{isExt ? `Call extension tool ${step.tool!.slice(4)}?` : isWeb ? (step.tool === 'web_search' ? 'Search the web for this?' : 'Open this web page?') : isCmd ? 'Run this command?' : `Write ${String(a.path ?? '?')}?`}</p>
-      <pre className="mt-2 max-h-48 overflow-auto rounded bg-muted p-2 font-mono text-xs whitespace-pre-wrap break-all">
-        {isExt ? JSON.stringify(a, null, 2) : isWeb ? String(a.query ?? a.url ?? '') : isCmd ? String(a.command ?? '') : String(a.content ?? '')}
-      </pre>
-      {isExt && <p className="mt-2 text-xs text-muted-foreground">This tool comes from an extension you added. It can do whatever that program does.</p>}
-      {isWeb && <p className="mt-2 text-xs text-muted-foreground">The agent has already read things on this PC, so check that nothing private is in this before it goes online.</p>}
-      {isCmd && commandWarnings(String(a.command ?? '')).map(w => <p key={w} className="mt-2 text-xs font-medium text-destructive">{w}</p>)}
-      {isCmd && <p className="mt-2 text-xs text-muted-foreground">Runs with the working folder as its start folder. A command can still reach other places on this PC, so read it before you approve.</p>}
+      <p className="text-sm font-medium">{question(step)}</p>
+      {cloud ? (
+        <>
+          <p className="mt-1.5 text-sm text-muted-foreground">{String(a.reason ?? 'Your model hit a limit.')}</p>
+          <p className="mt-2 text-xs text-muted-foreground">This sends the conversation, including anything the agent has read in your folder, to a free cloud service that may log it. It still asks you before every change.</p>
+        </>
+      ) : tool === 'edit_file' ? (
+        <>
+          <p className="mt-3 text-[11px] font-medium text-muted-foreground">Now</p>
+          <pre className={`${codeBox} mt-1 bg-destructive/10`}>{String(a.old_text ?? '')}</pre>
+          <p className="mt-2 text-[11px] font-medium text-muted-foreground">After</p>
+          <pre className={`${codeBox} mt-1 bg-primary/10`}>{String(a.new_text ?? '') || '(these lines are removed)'}</pre>
+        </>
+      ) : (
+        <pre className={`${codeBox} bg-muted`}>
+          {tool.startsWith('ext_') ? JSON.stringify(a, null, 2) : String(a.command ?? a.query ?? a.url ?? a.content ?? '')}
+        </pre>
+      )}
+      {tool.startsWith('ext_') && <p className="mt-2 text-xs text-muted-foreground">This tool comes from an extension you added. It can do whatever that program does.</p>}
+      {(tool === 'web_search' || tool === 'fetch_url') && <p className="mt-2 text-xs text-muted-foreground">The agent has already read things on this PC, so check that nothing private is in this before it goes online.</p>}
+      {tool === 'run_command' && commandWarnings(String(a.command ?? '')).map(w => <p key={w} className="mt-2 text-xs font-medium text-destructive">{w}</p>)}
+      {tool === 'run_command' && <p className="mt-2 text-xs text-muted-foreground">Runs with the working folder as its start folder. A command can still reach other places on this PC, so read it before you approve.</p>}
       <div className="mt-3 flex gap-2">
-        <Button size="sm" disabled={busy} onClick={() => onAnswer(true)}><Check className="size-4" />Approve</Button>
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => onAnswer(false)}><X className="size-4" />Refuse</Button>
+        <Button size="sm" disabled={busy} onClick={() => onAnswer(true)}>{cloud ? <><Cloud className="size-4" />Use cloud</> : <><Check className="size-4" />Approve</>}</Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => onAnswer(false)}><X className="size-4" />{cloud ? 'Keep it local' : 'Refuse'}</Button>
       </div>
     </div>
   )
 }
 
+const TOOL_ICON: Record<string, LucideIcon> = {
+  list_folder: FolderOpen, read_file: FileText, read_skill_file: Sparkles, search_files: Search,
+  edit_file: Pencil, write_file: Pencil, run_command: SquareTerminal, web_search: Globe, fetch_url: Globe, use_cloud: Cloud,
+}
+
+function CopyButton({ text }: { text: string }) {
+  const [done, setDone] = useState(false)
+  const copy = () => {
+    navigator.clipboard.writeText(text)
+      .then(() => { setDone(true); window.setTimeout(() => setDone(false), 1500) })
+      .catch(() => toast.error('Could not copy it'))
+  }
+  return (
+    <Button size="xs" variant="ghost" className="text-muted-foreground" onClick={copy}>
+      {done ? <><Check className="size-3.5" />Copied</> : <><Copy className="size-3.5" />Copy</>}
+    </Button>
+  )
+}
+
 function StepRow({ step }: { step: AgentStep }) {
   if (step.kind === 'tool') {
-    const tone = step.status === 'failed' || step.status === 'denied' ? 'text-destructive' : 'text-muted-foreground'
+    const Icon = TOOL_ICON[step.tool ?? ''] ?? Puzzle
+    const bad = step.status === 'failed' || step.status === 'denied'
+    const label = (
+      <span className="flex min-w-0 items-center gap-2">
+        <Icon className="size-3.5 shrink-0" aria-hidden />
+        <span className="min-w-0 truncate">{describeStep(step)}</span>
+        {step.status === 'denied' && <span className="shrink-0 text-destructive">Refused</span>}
+        {step.status === 'failed' && <span className="shrink-0 text-destructive">Did not work</span>}
+      </span>
+    )
     return (
-      <li className="border-l-2 border-border ps-3">
-        <p className="font-mono text-xs break-all">{describeStep(step)}</p>
-        {step.status === 'denied' && <p className="text-xs text-destructive">Refused</p>}
-        {step.result && step.status !== 'denied' && (
-          <details className="mt-1">
-            <summary className={`cursor-pointer text-xs ${tone}`}>{step.status === 'failed' ? 'Failed' : 'Result'}</summary>
-            <pre className="mt-1 max-h-40 overflow-auto rounded bg-muted p-2 font-mono text-xs whitespace-pre-wrap break-all">{step.result}</pre>
+      <li className={`text-xs ${bad ? 'text-foreground' : 'text-muted-foreground'}`}>
+        {step.result && step.status !== 'denied' ? (
+          <details className="group">
+            <summary className="flex min-h-7 cursor-pointer list-none items-center rounded-md px-2 hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{label}</summary>
+            <pre className="ms-7 mt-1 max-h-40 overflow-auto rounded-lg bg-muted p-2 font-mono text-xs whitespace-pre-wrap break-all">{step.result}</pre>
           </details>
-        )}
+        ) : <p className="flex min-h-7 items-center px-2">{label}</p>}
       </li>
     )
   }
-  if (step.kind === 'error') return <li className="text-sm text-muted-foreground italic">{step.text}</li>
+  if (step.kind === 'error') return <li className="px-2 text-sm text-muted-foreground">{step.text}</li>
+  if (step.kind === 'model') return <li className="px-2 py-1 text-sm text-muted-foreground whitespace-pre-wrap">{step.text}</li>
   return (
-    <li className={step.kind === 'final' ? 'rounded-md border bg-card p-3 text-sm whitespace-pre-wrap' : 'text-sm text-muted-foreground whitespace-pre-wrap'}>
-      {step.text}
-      {step.model && <span className="mt-1 block font-mono text-[11px] text-muted-foreground" title={step.model}>{shortModel(step.model)}</span>}
+    <li className="px-2 pt-1">
+      <div className="text-sm leading-relaxed break-words"><Markdown>{step.text ?? ''}</Markdown></div>
+      <div className="mt-1 flex items-center gap-2">
+        {step.text && <CopyButton text={step.text} />}
+        {step.model && <span className="font-mono text-[11px] text-muted-foreground" title={step.model}>{shortModel(step.model)}</span>}
+      </div>
     </li>
   )
 }
+
+function Changes({ run }: { run: AgentRun }) {
+  const qc = useQueryClient()
+  const [undone, setUndone] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState('')
+  if (!run.changed?.length || isActive(run.status)) return null
+  const n = run.changed.length
+  const undo = async () => {
+    setBusy(true); setNote('')
+    try {
+      const r = await undoAgentRun(run.id)
+      if (r.skipped.length === 0) setUndone(true)
+      else setNote(`Left alone because you have changed ${r.skipped.length === 1 ? 'it' : 'them'} since: ${r.skipped.join(', ')}`)
+      void qc.invalidateQueries({ queryKey: ['agent-run', run.id] })
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : 'Could not undo that')
+    } finally { setBusy(false) }
+  }
+  return (
+    <div className="ms-2 rounded-xl border bg-card p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-medium">{n === 1 ? '1 file changed' : `${n} files changed`}</p>
+          <p className="mt-0.5 font-mono text-[11px] break-all text-muted-foreground">{run.changed.join(', ')}</p>
+        </div>
+        {undone || run.undone
+          ? <span className="text-xs text-muted-foreground" role="status">Changes undone</span>
+          : <Button size="sm" variant="outline" disabled={busy} onClick={() => void undo()}><Undo2 className="size-3.5" />Undo changes</Button>}
+      </div>
+      {note && <p role="alert" className="mt-2 text-xs text-destructive">{note}</p>}
+    </div>
+  )
+}
+
+const CLOUD_HELP: { id: CloudHelp; label: string }[] = [
+  { id: 'ask', label: 'ask me first' },
+  { id: 'auto', label: 'use a cloud model' },
+  { id: 'off', label: 'stop' },
+]
 
 export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = 'Back to recipes', initialRuns = [], onThread }: {
   /** A saved conversation to reopen, oldest run first. */
@@ -102,7 +208,8 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
   const [folder, setFolder] = useState(() => localStorage.getItem(FOLDER_KEY) ?? '')
   const [task, setTask] = useState('')
   const [allowWeb, setAllowWeb] = useState(() => initialRuns.at(-1)?.allowWeb ?? true)
-  const [maxSteps, setMaxSteps] = useState(12)
+  const [cloudHelp, setCloudHelp] = useState<CloudHelp>(readCloudHelp)
+  const [maxSteps, setMaxSteps] = useState(25)
   // Skills for this run: null = the globally enabled ones, else the chosen ids.
   const [pickedSkills, setPickedSkills] = useState<string[] | null>(null)
   const { data: skillList } = useQuery({ queryKey: ['skills'], queryFn: listSkills })
@@ -129,6 +236,7 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
     return { current: { messages, id: (known ? Promise.resolve(known) : null) as Promise<number> | null } }
   })
   const bottom = useRef<HTMLDivElement>(null)
+  const taskBox = useRef<HTMLTextAreaElement>(null)
 
   const { data: run } = useQuery({
     queryKey: ['agent-run', runId],
@@ -159,12 +267,14 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
     h.id.then(id => { if (root) localStorage.setItem(`agent.history.${root}`, String(id)); onSaved() }).catch(() => { /* history is a convenience; the run itself is intact */ })
   }, [run, model, onSaved, attach, history])
 
+  const options = () => ({ model, mode, maxSteps, allowWeb, cloudHelp, ...(pickedSkills ? { skills: pickedSkills } : {}) })
+
   const start = async () => {
     setError('')
     setStarting(true)
     try {
       localStorage.setItem(FOLDER_KEY, folder.trim())
-      const r = await startAgentRun({ task: task.trim(), folder: folder.trim(), model, mode, maxSteps, allowWeb, ...(pickedSkills ? { skills: pickedSkills } : {}) })
+      const r = await startAgentRun({ ...options(), task: task.trim(), folder: folder.trim() })
       setRunId(r.id)
       onThread?.(r.root ?? r.id)
     } catch (e) {
@@ -180,7 +290,7 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
     setError('')
     setStarting(true)
     try {
-      const r = await startAgentRun({ task: text, folder: run.folder, model, mode, maxSteps, allowWeb, followUp: run.id, ...(pickedSkills ? { skills: pickedSkills } : {}) })
+      const r = await startAgentRun({ ...options(), task: text, folder: run.folder, followUp: run.id })
       qc.setQueryData(['agent-run', r.id], r)
       setTurns(t => [...t, run])
       setRunId(r.id)
@@ -201,99 +311,138 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
     try { await approveAgentStep(run.id, stepId, ok) } catch (e) { toast.error(e instanceof Error ? e.message : 'Could not send your answer') } finally { setAnswering(false) }
   }
 
+  const pickCloudHelp = (v: CloudHelp) => {
+    setCloudHelp(v)
+    try { localStorage.setItem(CLOUD_HELP_KEY, v) } catch { /* the choice just will not persist */ }
+  }
+
   const pending = run?.steps.find(s => s.status === 'pending')
   const active = run ? isActive(run.status) : false
 
   if (!runId || !run) {
     const ready = folder.trim() !== '' && task.trim() !== ''
     const submit = () => { if (ready && !starting) void start() }
+    const start_ = (text: string) => {
+      setTask(text)
+      requestAnimationFrame(() => { taskBox.current?.focus(); taskBox.current?.setSelectionRange(text.length, text.length) })
+    }
     return (
-      <form className="flex min-h-0 flex-1 flex-col" onSubmit={e => { e.preventDefault(); submit() }}>
-        <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6 text-center">
-          <div className="max-w-sm space-y-2">
-            <h2 className="text-base font-medium">What should I work on?</h2>
-            <p className="text-sm text-muted-foreground">
-              Pick a folder and describe the job. I can read its files, write files and run commands there. Every write and every command waits for your approval.
+      <form className="min-h-0 flex-1 overflow-y-auto" onSubmit={e => { e.preventDefault(); submit() }}>
+        <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col justify-center px-4 py-10 sm:px-6">
+          <div className="text-center">
+            <h2 className="text-2xl font-semibold tracking-tight text-balance">What should I work on?</h2>
+            <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground text-pretty">
+              Pick a folder and say what you need. I read, search and change files there. Every change and every command waits for your approval, and you can undo it.
             </p>
           </div>
-        </div>
-        <div className="mx-auto w-full max-w-3xl shrink-0 space-y-2 px-4 pb-4 sm:px-6">
-          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-          <div className="rounded-2xl border bg-card p-2 shadow-sm focus-within:ring-2 focus-within:ring-ring/40">
+
+          <div className="mt-7 rounded-2xl border bg-card p-2 shadow-sm transition-shadow focus-within:shadow-md focus-within:ring-2 focus-within:ring-ring/40">
             <Textarea
-              rows={2}
+              ref={taskBox}
+              rows={3}
               value={task}
               onChange={e => setTask(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }}
               aria-label="Task"
-              placeholder="Create hello.py that prints the sum of 1..10, then run it."
-              className="resize-none border-0 bg-transparent shadow-none focus-visible:ring-0"
+              placeholder="Describe the job…"
+              className="resize-none border-0 bg-transparent text-base shadow-none focus-visible:ring-0 md:text-sm"
             />
-            <div className="flex flex-wrap items-center gap-2 px-1 pt-1">
-              <label className="relative min-w-40 flex-1" title="A full path to an existing folder. The agent cannot go outside it.">
+            <div className="flex flex-wrap items-center gap-2 border-t px-1 pt-2">
+              <label className="relative min-w-40 flex-1" title="The folder the agent works in. It cannot go outside it.">
                 <FolderOpen className="pointer-events-none absolute start-2.5 top-2 size-4 text-muted-foreground" />
-                <Input className="h-8 ps-8 font-mono text-xs" value={folder} onChange={e => setFolder(e.target.value)} aria-label="Working folder" placeholder="Folder to work in, e.g. C:\Users\you\notes" spellCheck={false} />
+                <Input className="h-8 border-0 bg-muted/60 ps-8 font-mono text-xs shadow-none" value={folder} onChange={e => setFolder(e.target.value)} aria-label="Working folder" placeholder="Folder to work in" spellCheck={false} />
               </label>
               <ChooseFolderButton current={folder} onPick={setFolder} />
-              <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                <input type="checkbox" checked={allowWeb} onChange={e => setAllowWeb(e.target.checked)} />
-                Web
-              </label>
-              <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                Steps
-                <Input type="number" min={1} max={40} className="h-8 w-14" value={maxSteps} onChange={e => setMaxSteps(Math.min(40, Math.max(1, Number(e.target.value) || 12)))} />
-              </label>
               <Button type="submit" size="sm" disabled={!ready || starting}>{starting ? 'Starting…' : 'Start agent'}</Button>
             </div>
-            {skills.length > 0 && (
-              <fieldset className="flex flex-wrap items-center gap-x-4 gap-y-1 px-2 pt-2 text-xs">
-                <legend className="sr-only">Skills for this run</legend>
-                <span aria-hidden className="text-muted-foreground">Skills</span>
-                {skills.map(s => (
-                  <label key={s.id} className="flex items-center gap-1.5" title={s.description}>
-                    <input type="checkbox" checked={chosen.includes(s.id)} onChange={e => setPickedSkills(e.target.checked ? [...chosen, s.id] : chosen.filter(x => x !== s.id))} />
-                    {s.name}
-                  </label>
-                ))}
-              </fieldset>
-            )}
           </div>
+
+          {error && <p role="alert" className="mt-3 text-center text-sm text-destructive">{error}</p>}
+
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
+            <label className="flex min-h-7 items-center gap-2">
+              If my model gets stuck,
+              <select value={cloudHelp} onChange={e => pickCloudHelp(e.target.value as CloudHelp)} className="h-7 rounded-md border bg-background px-1.5 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                {CLOUD_HELP.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
+              </select>
+            </label>
+            <label className="flex min-h-7 items-center gap-2">
+              <input type="checkbox" checked={allowWeb} onChange={e => setAllowWeb(e.target.checked)} />
+              Can search the web
+            </label>
+            <label className="flex min-h-7 items-center gap-2">
+              Up to
+              <Input type="number" min={1} max={60} aria-label="Step limit" className="h-7 w-14" value={maxSteps} onChange={e => setMaxSteps(Math.min(60, Math.max(1, Number(e.target.value) || 25)))} />
+              steps
+            </label>
+          </div>
+
+          {skills.length > 0 && (
+            <fieldset className="mt-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs">
+              <legend className="sr-only">Skills for this run</legend>
+              <span aria-hidden className="text-muted-foreground">Skills</span>
+              {skills.map(s => (
+                <label key={s.id} className="flex items-center gap-1.5" title={s.description}>
+                  <input type="checkbox" checked={chosen.includes(s.id)} onChange={e => setPickedSkills(e.target.checked ? [...chosen, s.id] : chosen.filter(x => x !== s.id))} />
+                  {s.name}
+                </label>
+              ))}
+            </fieldset>
+          )}
+
+          <ul className="mt-7 grid gap-2 sm:grid-cols-2" aria-label="Ideas to start from">
+            {STARTERS.map(s => (
+              <li key={s.title}>
+                <button type="button" onClick={() => start_(s.task)} className="flex min-h-12 w-full items-center gap-3 rounded-xl border bg-card px-3.5 text-start text-sm transition-[background-color,transform] hover:bg-muted/60 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none">
+                  <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary"><s.icon className="size-4" aria-hidden /></span>
+                  {s.title}
+                </button>
+              </li>
+            ))}
+          </ul>
         </div>
       </form>
     )
   }
 
+  const folderName = run.folder.split(/[\\/]/).filter(Boolean).at(-1) ?? run.folder
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-center gap-3 border-b px-6 py-2.5">
-        <span className={`rounded px-2 py-0.5 text-xs font-medium ${TONE[run.status]}`} role="status">{STATUS_LABEL[run.status]}</span>
+      <div className="flex shrink-0 items-center gap-3 border-b px-4 py-2 sm:px-6">
+        <span className="flex min-w-0 items-center gap-2 text-xs" role="status">
+          <span aria-hidden className={`size-2 shrink-0 rounded-full ${DOT[run.status]}`} />
+          <span className="font-medium">{STATUS_LABEL[run.status]}</span>
+        </span>
+        <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" title={run.folder}>
+          <FolderOpen className="size-3.5 shrink-0" aria-hidden /><span className="truncate">{folderName}</span>
+        </span>
+        {run.onCloud && <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px]"><Cloud className="size-3" aria-hidden />Cloud</span>}
         <span className="flex-1" />
-        <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">{run.modelCalls}/{run.maxSteps}</span>
+        <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums" title="Steps used">{run.modelCalls}/{run.maxSteps}</span>
         {active
           ? <Button size="sm" variant="destructive" onClick={() => void stopAgentRun(run.id)}><Square className="size-3.5" />Stop</Button>
           : <Button size="sm" variant="outline" onClick={() => { if (onBack) return onBack(); setRunId(null); setTask(''); setTurns([]); setReply(''); setError(''); history.current = { messages: [], id: null }; onThread?.(null) }}>{onBack ? backLabel : 'New task'}</Button>}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto p-6">
-        <div className="mx-auto w-full max-w-2xl space-y-3">
-          <p className="font-mono text-xs break-all text-muted-foreground">{run.folder}</p>
-          {run.skills && run.skills.length > 0 && <p className="text-xs text-muted-foreground">Skills: {run.skills.join(', ')}</p>}
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6">
+        <div className="mx-auto w-full max-w-2xl space-y-6">
           {[...turns, run].map(t => (
             <div key={t.id} className="space-y-3">
               <p className="ms-auto w-fit max-w-[85%] rounded-2xl bg-primary px-4 py-2.5 text-sm whitespace-pre-wrap break-words text-primary-foreground">{t.task}</p>
-              <ol className="space-y-3" aria-label="Step log">
+              <ol className="space-y-1" aria-label="Step log">
                 {t.steps.filter(s => s.status !== 'pending').map(s => <StepRow key={s.id} step={s} />)}
               </ol>
+              <Changes run={t} />
             </div>
           ))}
           {pending && <ApprovalCard step={pending} busy={answering} onAnswer={ok => void answer(pending.id, ok)} />}
-          {active && !pending && <p className="text-sm text-muted-foreground">Thinking…</p>}
+          {active && !pending && <p className="px-2 text-sm text-muted-foreground">Working…</p>}
           <div ref={bottom} />
         </div>
       </div>
       {!active && !attach && (
-        <form className="mx-auto w-full max-w-3xl shrink-0 space-y-2 px-4 pb-4 sm:px-6" onSubmit={e => { e.preventDefault(); void followUp() }}>
+        <form className="mx-auto w-full max-w-2xl shrink-0 space-y-2 px-4 pb-4 sm:px-6" onSubmit={e => { e.preventDefault(); void followUp() }}>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-          <div className="flex items-end gap-2 rounded-2xl border bg-card p-2 shadow-sm focus-within:ring-2 focus-within:ring-ring/40">
+          <div className="flex items-end gap-2 rounded-2xl border bg-card p-2 shadow-sm transition-shadow focus-within:shadow-md focus-within:ring-2 focus-within:ring-ring/40">
             <Textarea
               rows={1}
               autoFocus
