@@ -16,6 +16,7 @@ import { initUpdater, getUpdateState, checkForUpdates, downloadUpdate, installUp
 import { gatewayBaseUrl, parseBaseUrlKind } from './base-urls.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const LOGIN_ITEM = { args: ['--hidden'] };
 const DEFAULT_PORT = 31416; // upstream FreeLLMAPI uses 31415; keep both able to run
 
 // Lean posture: one instance, menu-bar only. GPU stays ON — vibrancy
@@ -123,7 +124,7 @@ if (!app.requestSingleInstanceLock()) {
       lastModel: s.lastModel,
       successRate: successRateToday(),
       hourly: hourlyRequests(),
-      loginItem: app.getLoginItemSettings().openAtLogin,
+      loginItem: app.getLoginItemSettings(LOGIN_ITEM).openAtLogin,
       version: app.getVersion(),
       theme,
       locale,
@@ -163,8 +164,8 @@ if (!app.requestSingleInstanceLock()) {
   ipcMain.handle('freeapi:copy-base-url', (_e, kind: unknown) =>
     clipboard.writeText(gatewayBaseUrl(resolvedPort, parseBaseUrlKind(kind))));
   ipcMain.handle('freeapi:copy-api-key', () => clipboard.writeText(getUnifiedApiKey()));
-  ipcMain.handle('freeapi:get-login-item', () => app.getLoginItemSettings().openAtLogin);
-  ipcMain.handle('freeapi:set-login-item', (_e, open: boolean) => app.setLoginItemSettings({ openAtLogin: open }));
+  ipcMain.handle('freeapi:get-login-item', () => app.getLoginItemSettings(LOGIN_ITEM).openAtLogin);
+  ipcMain.handle('freeapi:set-login-item', (_e, open: boolean) => app.setLoginItemSettings({ ...LOGIN_ITEM, openAtLogin: open }));
   ipcMain.handle('freeapi:quit', () => app.quit());
   ipcMain.handle('localhub:pick-folder', async (e, start: unknown) => {
     const options = {
@@ -373,6 +374,8 @@ if (!app.requestSingleInstanceLock()) {
       const welcomedBefore = loadConfig().launchDashboardShown ?? false;
       if (
         !process.env.FREEAPI_SHOT
+        // Started by Windows at sign-in: stay in the tray (schedules still run).
+        && !(tray !== null && process.argv.includes('--hidden'))
         && shouldOpenDashboardOnLaunch(process.platform, { trayBuilt: tray !== null, welcomedBefore })
       ) {
         openDashboard(port, sessionToken);

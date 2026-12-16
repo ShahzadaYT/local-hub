@@ -3,7 +3,7 @@ import { ANSWER_MODES, currentAnswerMode } from './answer-modes'
 
 describe('answer modes', () => {
   it('has the four ways to combine local and cloud, plus private', () => {
-    expect(ANSWER_MODES.map(m => m.id)).toEqual(['local-first', 'local-checked', 'cloud-first', 'cloud-checked', 'private'])
+    expect(ANSWER_MODES.map(m => m.id)).toEqual(['local-first', 'private', 'cloud-first', 'local-checked', 'cloud-checked'])
     expect(ANSWER_MODES.filter(m => !m.cloud).map(m => m.id)).toEqual(['private'])
   })
 

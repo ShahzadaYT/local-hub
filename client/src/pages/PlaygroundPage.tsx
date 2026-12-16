@@ -1,3 +1,4 @@
+import { ChatStart } from '@/components/playground/start-panel'
 import { useState, useRef, useEffect, useMemo, useCallback, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronRight, CircleAlert, FileText, Globe, X } from 'lucide-react'
@@ -1264,14 +1265,13 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
           {/* The chat sits in a centred column; the composer below shares its width. */}
           <div className="mx-auto h-full w-full max-w-3xl space-y-4">
           {messages.length === 0 ? (
-            <div className="flex items-center justify-center h-full text-center">
-              <div className="space-y-2 max-w-sm">
-                <p className="text-base font-medium">{t('playground.emptyTitle')}</p>
-                <p className="text-sm text-muted-foreground">
-                  {t('playground.emptyDescription', { model: activeModelLabel })}
-                </p>
-              </div>
-            </div>
+            <ChatStart
+              onPicked={() => updateHubMode('')}
+              onPrompt={text => {
+                setInput(text)
+                requestAnimationFrame(() => { inputRef.current?.focus(); inputRef.current?.setSelectionRange(text.length, text.length) })
+              }}
+            />
           ) : (
             <>
               {messages.map((msg, i) => {

@@ -12,6 +12,7 @@ import { extensionsRouter } from './routes/extensions.js';
 import { skillsRouter } from './routes/skills.js';
 import { recipesRouter } from './routes/recipes.js';
 import { schedulesRouter } from './routes/schedules.js';
+import { appUpdateRouter } from './routes/app-update.js';
 import { projectsRouter } from './routes/projects.js';
 import { setupRouter } from './routes/setup.js';
 import { freeProvidersRouter } from './routes/free-providers.js';
@@ -331,6 +332,7 @@ export function createApp(config?: Config) {
   app.use('/api/skills', requireAuth, express.json(), skillsRouter);
   app.use('/api/recipes', requireAuth, express.json(), recipesRouter);
   app.use('/api/schedules', requireAuth, express.json(), schedulesRouter);
+  app.use('/api/app-update', requireAuth, appUpdateRouter);
   app.use('/api/projects', requireAuth, express.json(), projectsRouter);
   app.use('/api/setup', requireAuth, express.json(), setupRouter);
   app.use('/api/free-providers', requireAuth, express.json(), freeProvidersRouter);

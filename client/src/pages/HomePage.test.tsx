@@ -15,6 +15,7 @@ let root: Root
 let container: HTMLDivElement
 let setup: Record<string, any>
 
+let cloudKeys = 2
 const complete = () => ({
   platform: 'win32', gpu: null,
   engine: { path: 'C:\\e\\llama-server.exe', plan: { supported: true, variant: 'cpu', files: [] }, install: { status: 'idle' } },
@@ -31,7 +32,7 @@ beforeEach(() => {
   apiFetchMock.mockImplementation(async (url: string) => {
     if (url === '/api/setup') return setup
     if (url.startsWith('/api/engine')) return { engine: 'C:\\e\\llama-server.exe', baseUrl: 'http://127.0.0.1:31418/v1', gpu: null, folders: [], models: [], state: { status: 'idle' } }
-    if (url === '/api/local/status') return { endpoints: [], reviewModel: null, reviewModelEffective: null, reviewCandidates: [], defaultMode: '', routePref: 'local-first', cloudKeys: 2 }
+    if (url === '/api/local/status') return { endpoints: [], reviewModel: null, reviewModelEffective: null, reviewCandidates: [], defaultMode: '', routePref: 'local-first', cloudKeys }
     return {}
   })
 })
@@ -46,6 +47,7 @@ async function show() {
 
 describe('HomePage', () => {
   it('shows the set-up steps while there is no engine', async () => {
+    cloudKeys = 0
     setup.engine.path = null
     await show()
     expect(container.textContent).toContain('Install the engine')
@@ -53,17 +55,19 @@ describe('HomePage', () => {
   })
 
   it('shows the set-up steps while there is no model', async () => {
+    cloudKeys = 0
     setup.models.installed = []
     await show()
     expect(container.textContent).toContain('Get a model')
   })
 
   it('is the status screen once both are there: what runs, the switch, the cloud backup, a test', async () => {
+    cloudKeys = 2
     await show()
     const text = container.textContent ?? ''
     expect(text).toContain('What is running, and where answers come from')
-    expect(text).toContain('Local answers, cloud checks')
-    expect(text).toContain('Cloud answers, local checks')
+    expect(text).toContain('Double-checked')
+    expect(text).toContain('Cloud, checked by your PC')
     expect(text).toContain('Cloud: 2 provider keys active.')
     expect([...container.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Test it')).toBe(true)
   })

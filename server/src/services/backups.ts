@@ -234,7 +234,7 @@ function parseHeader(sql: string): DumpHeader {
   const keyFingerprint = readHeaderField(sql, 'key-fingerprint');
   const tablesLine = readHeaderField(sql, 'tables');
   if (!Number.isInteger(format) || schema === null || keyFingerprint === null) {
-    throw httpError('This file is not a freellmapi backup (its header is missing or damaged).', 400);
+    throw httpError('This file is not a Local Hub backup (its header is missing or damaged).', 400);
   }
   return {
     format,

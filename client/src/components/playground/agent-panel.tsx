@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  ArrowUp, Bug, Check, Cloud, Copy, FileText, FolderOpen, FolderTree, Globe, Pencil, Puzzle, Search, Sparkles, Square, SquareTerminal, Undo2, X,
+  ArrowUp, Bug, Check, Cloud, Copy, FileText, FolderOpen, FolderTree, Globe, Pencil, Puzzle, Search, ShieldAlert, ShieldCheck, Sparkles, Square, SquareTerminal, Undo2, X,
   type LucideIcon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Markdown } from '@/components/markdown'
 import { ChooseFolderButton } from '@/components/choose-folder-button'
+import { GetAModel } from '@/components/playground/start-panel'
 import { toast } from '@/lib/toast'
 import { shortModel } from '@/lib/history'
 import { listSkills } from '@/lib/skills'
@@ -53,7 +54,7 @@ function question(step: AgentStep): string {
 
 const codeBox = 'mt-2 max-h-48 overflow-auto rounded-lg p-2.5 font-mono text-xs whitespace-pre-wrap break-all'
 
-function ApprovalCard({ step, onAnswer, busy }: { step: AgentStep; onAnswer: (ok: boolean) => void; busy: boolean }) {
+function ApprovalCard({ step, onAnswer, busy }: { step: AgentStep; onAnswer: (ok: boolean, unprotected?: boolean) => void; busy: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => { ref.current?.focus() }, [step.id])
   const a = step.args ?? {}
@@ -88,10 +89,13 @@ function ApprovalCard({ step, onAnswer, busy }: { step: AgentStep; onAnswer: (ok
       {tool.startsWith('ext_') && <p className="mt-2 text-xs text-muted-foreground">This tool comes from an extension you added. It can do whatever that program does.</p>}
       {(tool === 'web_search' || tool === 'fetch_url') && <p className="mt-2 text-xs text-muted-foreground">The agent has already read things on this PC, so check that nothing private is in this before it goes online.</p>}
       {tool === 'run_command' && commandWarnings(String(a.command ?? '')).map(w => <p key={w} className="mt-2 text-xs font-medium text-destructive">{w}</p>)}
-      {tool === 'run_command' && <p className="mt-2 text-xs text-muted-foreground">Runs with the working folder as its start folder. A command can still reach other places on this PC, so read it before you approve.</p>}
-      <div className="mt-3 flex gap-2">
+      {tool === 'run_command' && (step.protected
+        ? <p className="mt-2 flex items-start gap-1.5 text-xs text-muted-foreground"><ShieldCheck className="mt-px size-4 shrink-0 text-primary" aria-hidden /><span><span className="font-medium text-foreground">Protected.</span> Windows will only let it change files in your working folder. It can still read files and use the internet.</span></p>
+        : <p className="mt-2 flex items-start gap-1.5 text-xs text-muted-foreground"><ShieldAlert className="mt-px size-4 shrink-0 text-amber-600" aria-hidden /><span><span className="font-medium text-foreground">Not protected.</span> Protection is not available for this folder, so the command can change anything your account can. Read it before you approve.</span></p>)}
+      <div className="mt-3 flex flex-wrap gap-2">
         <Button size="sm" disabled={busy} onClick={() => onAnswer(true)}>{cloud ? <><Cloud className="size-4" />Use cloud</> : <><Check className="size-4" />Approve</>}</Button>
         <Button size="sm" variant="outline" disabled={busy} onClick={() => onAnswer(false)}><X className="size-4" />{cloud ? 'Keep it local' : 'Refuse'}</Button>
+        {tool === 'run_command' && step.protected && <Button size="sm" variant="ghost" className="ms-auto text-muted-foreground" disabled={busy} onClick={() => onAnswer(true, true)}>Run without protection</Button>}
       </div>
     </div>
   )
@@ -305,10 +309,10 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
   const stepCount = run?.steps.length
   useEffect(() => { bottom.current?.scrollIntoView?.({ block: 'nearest' }) }, [runId, stepCount])
 
-  const answer = async (stepId: number, ok: boolean) => {
+  const answer = async (stepId: number, ok: boolean, unprotected?: boolean) => {
     if (!run) return
     setAnswering(true)
-    try { await approveAgentStep(run.id, stepId, ok) } catch (e) { toast.error(e instanceof Error ? e.message : 'Could not send your answer') } finally { setAnswering(false) }
+    try { await approveAgentStep(run.id, stepId, ok, unprotected) } catch (e) { toast.error(e instanceof Error ? e.message : 'Could not send your answer') } finally { setAnswering(false) }
   }
 
   const pickCloudHelp = (v: CloudHelp) => {
@@ -330,11 +334,18 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
       <form className="min-h-0 flex-1 overflow-y-auto" onSubmit={e => { e.preventDefault(); submit() }}>
         <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col justify-center px-4 py-10 sm:px-6">
           <div className="text-center">
+            <span className="mx-auto mb-4 grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary"><SquareTerminal className="size-6" aria-hidden /></span>
             <h2 className="text-2xl font-semibold tracking-tight text-balance">What should I work on?</h2>
             <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground text-pretty">
-              Pick a folder and say what you need. I read, search and change files there. Every change and every command waits for your approval, and you can undo it.
+              Pick a folder and say what you need. I read, search and change files there, and ask you before every change.
             </p>
+            <ol className="mt-4 flex flex-wrap justify-center gap-x-5 gap-y-1.5 text-xs text-muted-foreground" aria-label="How it works">
+              {['Pick a folder', 'Say the job', 'Approve each step'].map((s, i) => (
+                <li key={s} className="flex items-center gap-1.5"><span aria-hidden className="grid size-5 place-items-center rounded-full bg-primary/10 text-[11px] font-medium text-primary tabular-nums">{i + 1}</span>{s}</li>
+              ))}
+            </ol>
           </div>
+          <div className="mt-6 empty:hidden"><GetAModel /></div>
 
           <div className="mt-7 rounded-2xl border bg-card p-2 shadow-sm transition-shadow focus-within:shadow-md focus-within:ring-2 focus-within:ring-ring/40">
             <Textarea
@@ -359,7 +370,9 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
 
           {error && <p role="alert" className="mt-3 text-center text-sm text-destructive">{error}</p>}
 
-          <div className="mt-3 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
+          <details className="mt-2 text-center">
+          <summary className="mx-auto w-fit cursor-pointer rounded-md px-2 py-1.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Options (already set for you)</summary>
+          <div className="mt-2 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
             <label className="flex min-h-7 items-center gap-2">
               If my model gets stuck,
               <select value={cloudHelp} onChange={e => pickCloudHelp(e.target.value as CloudHelp)} className="h-7 rounded-md border bg-background px-1.5 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
@@ -389,8 +402,9 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
               ))}
             </fieldset>
           )}
+          </details>
 
-          <ul className="mt-7 grid gap-2 sm:grid-cols-2" aria-label="Ideas to start from">
+          <ul className="mt-6 grid gap-2 sm:grid-cols-2" aria-label="Ideas to start from">
             {STARTERS.map(s => (
               <li key={s.title}>
                 <button type="button" onClick={() => start_(s.task)} className="flex min-h-12 w-full items-center gap-3 rounded-xl border bg-card px-3.5 text-start text-sm transition-[background-color,transform] hover:bg-muted/60 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none">
@@ -434,7 +448,7 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
               <Changes run={t} />
             </div>
           ))}
-          {pending && <ApprovalCard step={pending} busy={answering} onAnswer={ok => void answer(pending.id, ok)} />}
+          {pending && <ApprovalCard step={pending} busy={answering} onAnswer={(ok, unprotected) => void answer(pending.id, ok, unprotected)} />}
           {active && !pending && <p className="px-2 text-sm text-muted-foreground">Working…</p>}
           <div ref={bottom} />
         </div>

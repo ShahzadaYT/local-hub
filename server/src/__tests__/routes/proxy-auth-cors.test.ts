@@ -60,7 +60,7 @@ describe('Proxy authentication and CORS', () => {
       messages: [{ role: 'user', content: 'hello' }],
     }, { Authorization: 'Bearer fla_JF6Rexample1Q4Z' });
     expect(chat.status).toBe(401);
-    expect(chat.body.error.message).toMatch(/licence key.*Unified API key/s);
+    expect(chat.body.error.message).toMatch(/licence key.*Connect apps/s);
     expect(chat.raw).not.toContain('fla_JF6Rexample1Q4Z');
 
     const messages = await request(app, 'POST', '/v1/messages', {

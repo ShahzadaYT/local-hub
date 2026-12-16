@@ -9,6 +9,7 @@ import { runSearch } from './search.js';
 import { projectPrompt } from './projects.js';
 import { applyEdit, searchFiles, undoRun as undoFiles, writeTracked } from './agent-files.js';
 import { loadRun, saveRun } from './agent-store.js';
+import { canProtect, protect } from './agent-sandbox.js';
 import { resolveSkills, skillDir, skillsPrompt, type SkillDoc } from './skills.js';
 
 // Built-in agent: a loop that asks the hub's own /v1/chat/completions what to
@@ -28,8 +29,9 @@ import { resolveSkills, skillDir, skillsPrompt, type SkillDoc } from './skills.j
 //    hub cannot know what an outside tool does, and a server can lie about being read-only.
 //  - Stop aborts the model call, kills a running command and denies any
 //    pending approval.
-//  - run_command runs with the folder as its cwd but a shell is not a sandbox:
-//    the approval prompt shows the exact command and that is the control.
+//  - run_command runs protected on Windows (see agent-sandbox.ts: it can write to the
+//    working folder only) unless the person picks "Run without protection". Where
+//    protection is not available the approval card says so.
 
 export type RunStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'limit' | 'error';
 
@@ -46,6 +48,8 @@ export interface AgentStep {
   needsApproval?: boolean;
   status?: 'pending' | 'approved' | 'denied' | 'done' | 'failed';
   result?: string;
+  /** run_command: approving it runs it protected (writes limited to the working folder) */
+  protected?: boolean;
 }
 
 export interface AgentRun {
@@ -101,6 +105,9 @@ const MAX_READ = 64 * 1024;
 const MAX_WRITE = 1024 * 1024;
 const MAX_OUT = 8000;
 const CMD_TIMEOUT_MS = 60_000;
+const LONG_CMD_TIMEOUT_MS = 15 * 60_000;
+// Downloads, installs and builds routinely take minutes; everything else keeps the short limit.
+const LONG_CMD = /\b(git\s+(clone|pull|fetch|submodule)|gh\s+repo\s+clone|(npm|pnpm|yarn|bun)\s+(i|install|ci|add|create|run\s+build|build)\b|(pip3?|uv|poetry|conda)\s+(install|sync)|(winget|choco)\s+install|(cargo|go|dotnet)\s+(build|install|get|restore|mod))/i;
 const MAX_RUNS_KEPT = 20;
 const MAX_ACTIVE_RUNS = 2;
 
@@ -154,7 +161,7 @@ const TOOL_DEFS = {
     parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },
   },
   run_command: {
-    description: 'Run one shell command in the working folder. The person must approve it. 60 second limit.',
+    description: 'Run one shell command in the working folder. The person must approve it. 60 second limit; 15 minutes for git clone, installs and builds.',
     parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
   },
   read_skill_file: {
@@ -237,21 +244,32 @@ export function commandEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Process
   return Object.fromEntries(Object.entries(env).filter(([k]) => !/key|secret|token|password|passwd|credential|^freeapi|^freellmapi|^localhub/i.test(k)));
 }
 
-function runCommand(command: string, cwd: string, signal: AbortSignal): Promise<string> {
-  return new Promise(resolve => {
-    const child = spawn(command, { cwd, env: commandEnv(), shell: true, windowsHide: true, detached: process.platform !== 'win32' });
+function runCommand(command: string, cwd: string, signal: AbortSignal, safe: boolean): Promise<string> {
+  const box = safe ? protect(cwd, command) : null;
+  // It was approved as a protected command; never quietly run it with more rights than that.
+  if (safe && !box) return Promise.reject(new AgentError('Protected mode could not start for this folder, so the command was not run.'));
+  return new Promise<string>(resolve => {
+    // No stdin: nobody can answer a prompt here, so a command that asks one must fail instead of hanging.
+    const env = { ...commandEnv(), GIT_TERMINAL_PROMPT: '0', ...box?.env };
+    const child = box
+      ? spawn(box.file, [], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+      : spawn(command, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], shell: true, windowsHide: true, detached: process.platform !== 'win32' });
+    const limit = LONG_CMD.test(command) ? LONG_CMD_TIMEOUT_MS : CMD_TIMEOUT_MS;
     let out = '';
     const take = (d: Buffer) => { if (out.length < MAX_OUT * 4) out += d.toString('utf8'); };
     child.stdout?.on('data', take);
     child.stderr?.on('data', take);
     const stop = (why: string) => { killTree(child.pid); out += `\n[${why}]`; };
-    const timer = setTimeout(() => stop('timed out after 60 s'), CMD_TIMEOUT_MS);
+    const timer = setTimeout(() => stop(`timed out after ${limit / 1000} s`), limit);
     const onAbort = () => stop('stopped');
     signal.addEventListener('abort', onAbort, { once: true });
     const done = (code: number | null) => {
       clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
-      resolve(`exit code ${code ?? 'none'}\n${clip(out.trim() || '(no output)')}`);
+      box?.release();
+      const hint = box && code !== 0 && /access is denied|EPERM|EACCES|permission denied/i.test(out)
+        ? '\n[This ran in protected mode, which only allows changes inside the working folder. If the command needs to install something for the whole PC, tell the person to press "Run without protection".]' : '';
+      resolve(`exit code ${code ?? 'none'}\n${clip(out.trim() || '(no output)')}${hint}`);
     };
     child.on('error', e => { out += String(e); done(null); });
     child.on('close', done);
@@ -263,7 +281,7 @@ function noteChange(run: AgentRun, file: string): void {
   if (!run.changed?.includes(rel)) run.changed = [...(run.changed ?? []), rel];
 }
 
-async function executeTool(run: AgentRun, name: string, args: Record<string, unknown>, signal: AbortSignal, exts?: AgentExtensions, skills: SkillDoc[] = []): Promise<string> {
+async function executeTool(run: AgentRun, name: string, args: Record<string, unknown>, signal: AbortSignal, safe: boolean, exts?: AgentExtensions, skills: SkillDoc[] = []): Promise<string> {
   if (name.startsWith('ext_')) {
     if (!exts?.tools.some(t => t.name === name)) throw new AgentError(`Unknown or disabled tool: ${name}`);
     return exts.call(name, args, signal);
@@ -321,7 +339,7 @@ async function executeTool(run: AgentRun, name: string, args: Record<string, unk
     case 'run_command': {
       const cmd = str('command').trim();
       if (!cmd) throw new AgentError('Empty command');
-      return runCommand(cmd, fs.realpathSync(run.folder), signal);
+      return runCommand(cmd, fs.realpathSync(run.folder), signal, safe);
     }
     default:
       return fetchPage(str('url'), signal);
@@ -375,6 +393,7 @@ const approvals = new Map<string, { stepId: number; resolve: (ok: boolean) => vo
 const systemPrompt = (run: AgentRun, exts?: AgentExtensions, skills: SkillDoc[] = []) =>
   `You are a careful assistant working in the folder "${run.folder}". Use the tools to do the task; paths are relative to that folder and nothing outside it can be touched.\n` +
   `Tools: ${[...toolList(run.allowWeb, skills.length > 0), ...(exts?.tools.map(t => t.name) ?? [])].join(', ')}. write_file, edit_file, run_command and every ext_ tool wait for the person to approve each call, so make each one count and explain briefly why.\n` +
+  `Commands run in ${process.platform === 'win32' ? 'cmd.exe on Windows (use Windows syntax)' : 'sh'} and cannot answer prompts, so pass flags like -y. To copy or install a GitHub project: git clone it, read its README, then run its install command with run_command (cd into the cloned folder in the same command).\n` +
   `To find something, use search_files first. To change a file that exists, read it and use edit_file with a small exact snippet; do not rewrite whole files.\n` +
   `Call one tool at a time and wait for its result. If you cannot use native tool calls, reply with only: <tool_call>{"name":"<tool>","arguments":{...}}</tool_call>\n` +
   `When the task is finished, reply in plain text with a short summary and call no tool.` + projectPrompt(run.folder) + skillsPrompt(skills);
@@ -579,7 +598,7 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
       }
       const needs = !invalid && (needsApproval(call.name)
         || (WEB_TOOLS.has(call.name) && (run.readPc || run.steps.some(s => s.kind === 'tool' && s.status === 'done' && readsThisPc(s.tool)))));
-      const step = addStep(run, { kind: 'tool', tool: call.name, args: call.args, needsApproval: needs, status: needs ? 'pending' : 'approved' });
+      const step = addStep(run, { kind: 'tool', tool: call.name, args: call.args, needsApproval: needs, status: needs ? 'pending' : 'approved', ...(call.name === 'run_command' ? { protected: canProtect(run.folder) } : {}) });
       if (needs && !(await ask(step))) {
         step.result = 'The person refused this action.';
         answer('The person refused this action. Choose another way or finish.');
@@ -587,7 +606,7 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
       }
       try {
         if (invalid) throw new AgentError(invalid);
-        step.result = clip(await executeTool(run, call.name, call.args, signal, exts, skills), 12_000);
+        step.result = clip(await executeTool(run, call.name, call.args, signal, step.protected === true, exts, skills), 12_000);
         step.status = 'done';
         failures = 0;
       } catch (e) {
@@ -627,9 +646,13 @@ export function undoRunChanges(runId: string): { restored: string[]; skipped: st
 }
 
 /** Answer the pending approval. Returns false when nothing is waiting for that step. */
-export function answerApproval(runId: string, stepId: number, approve: boolean): boolean {
+export function answerApproval(runId: string, stepId: number, approve: boolean, unprotected = false): boolean {
   const p = approvals.get(runId);
   if (!p || p.stepId !== stepId) return false;
+  if (approve && unprotected) {
+    const step = runs.get(runId)?.steps.find(x => x.id === stepId);
+    if (step) step.protected = false;
+  }
   p.resolve(approve);
   return true;
 }

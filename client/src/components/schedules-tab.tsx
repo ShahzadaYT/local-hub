@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Eye, Pause, Play, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import { ConfirmButton } from '@/components/confirm-button'
 import { AgentPanel } from '@/components/playground/agent-panel'
 import { toast } from '@/lib/toast'
@@ -81,6 +82,28 @@ function ScheduleForm({ recipes, onSaved, onCancel }: { recipes: Recipe[]; onSav
   )
 }
 
+type LoginItem = { get: () => Promise<boolean>; set: (open: boolean) => Promise<unknown> }
+
+/** Desktop app only: schedules run while Local Hub is in the tray, so starting it with Windows is what makes them dependable. */
+function StartWithWindows() {
+  const bridge = (window as unknown as { __FREEAPI_LOGIN_ITEM__?: LoginItem }).__FREEAPI_LOGIN_ITEM__
+  const qc = useQueryClient()
+  const { data } = useQuery({ queryKey: ['login-item'], queryFn: () => bridge!.get(), enabled: !!bridge })
+  if (!bridge || data === undefined) return null
+  const set = (on: boolean) => {
+    bridge.set(on).then(() => qc.invalidateQueries({ queryKey: ['login-item'] }), () => toast.error('Could not change that setting'))
+  }
+  return (
+    <label className="flex items-center justify-between gap-4 rounded-md border p-3">
+      <span className="min-w-0">
+        <span className="block text-sm font-medium">Start Local Hub with Windows</span>
+        <span className="mt-0.5 block text-xs text-muted-foreground">It starts quietly in the tray, so scheduled tasks run without you opening it.</span>
+      </span>
+      <Switch checked={data} onCheckedChange={set} aria-label="Start Local Hub with Windows" />
+    </label>
+  )
+}
+
 export function SchedulesTab({ onMakeRecipe }: { onMakeRecipe: () => void }) {
   const qc = useQueryClient()
   const { data, isLoading, isError, refetch } = useQuery({ queryKey: ['schedules'], queryFn: listSchedules, refetchInterval: 5000, staleTime: 0 })
@@ -102,8 +125,9 @@ export function SchedulesTab({ onMakeRecipe }: { onMakeRecipe: () => void }) {
   return (
     <div className="max-w-3xl space-y-4">
       <p className="text-sm text-muted-foreground">
-        Run a recipe by itself, daily, weekly or every few hours. It still waits for you before it writes a file or runs a command, and the result lands in Chat &gt; History. Local Hub has to be open; a time it was closed or asleep for shows as missed.
+        Run a recipe by itself, daily, weekly or every few hours. It still waits for you before it writes a file or runs a command, and the result lands in Chat &gt; History. You can close the window and they still run, as long as Local Hub is in the tray. A time it was quit or the PC was asleep for shows as missed.
       </p>
+      <StartWithWindows />
       {isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
       {isError && <p role="alert" className="text-sm text-destructive">Could not load schedules. <button className="underline" onClick={() => void refetch()}>Retry</button></p>}
       {!isLoading && !isError && list.length === 0 && !adding && <p className="py-4 text-sm text-muted-foreground">Nothing is scheduled.</p>}

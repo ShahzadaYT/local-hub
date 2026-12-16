@@ -63,6 +63,7 @@ import * as chainKeywordRules from '../migrations/20261209_000001_chain_keyword_
 import * as modelEgress from '../migrations/20261209_000002_model_egress.js';
 import * as playgroundAttachments from '../migrations/20261211_000001_playground_attachments.js';
 import * as agentRuns from '../migrations/20261216_000001_agent_runs.js';
+import * as localHubKeyPrefix from '../migrations/20261216_000002_local_hub_key_prefix.js';
 
 export interface MigrationModule {
   up(db: Db): void;
@@ -137,6 +138,7 @@ export const CHAIN_KEYWORD_RULES_FILENAME = '20261209_000001_chain_keyword_rules
 export const MODEL_EGRESS_FILENAME = '20261209_000002_model_egress.ts';
 export const PLAYGROUND_ATTACHMENTS_FILENAME = '20261211_000001_playground_attachments.ts';
 export const AGENT_RUNS_FILENAME = '20261216_000001_agent_runs.ts';
+export const LOCAL_HUB_KEY_PREFIX_FILENAME = '20261216_000002_local_hub_key_prefix.ts';
 
 export const DEFAULT_MIGRATIONS: readonly DefaultMigration[] = [
   { filename: LEGACY_BASELINE_FILENAME, module: legacyBaseline },
@@ -203,4 +205,5 @@ export const DEFAULT_MIGRATIONS: readonly DefaultMigration[] = [
   { filename: MODEL_EGRESS_FILENAME, module: modelEgress },
   { filename: PLAYGROUND_ATTACHMENTS_FILENAME, module: playgroundAttachments },
   { filename: AGENT_RUNS_FILENAME, module: agentRuns },
+  { filename: LOCAL_HUB_KEY_PREFIX_FILENAME, module: localHubKeyPrefix },
 ];

@@ -59,6 +59,9 @@ engineRouter.post('/load', async (req: Request, res: Response) => {
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: { message: 'path is required' } }); return; }
   try {
+    // A click on another model while one is still loading means "this one instead": the newest click wins.
+    const loading = engineState();
+    if (loading.status === 'loading' && loading.model?.path !== body.data.path) await unloadModel(getDb());
     res.status(202).json(await loadModel(getDb(), body.data, logFile()));
   } catch (err) { fail(res, err); }
 });

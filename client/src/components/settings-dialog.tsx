@@ -1,3 +1,4 @@
+import { AppUpdateRow } from '@/components/app-update-row'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   BookOpen,
@@ -654,6 +655,7 @@ function GeneralSection({ open }: { open: boolean }) {
           />
         )}
       />
+      <AppUpdateRow />
       {loginItem.enabled !== null && (
         <Row
           label={t('settings.startAtLogin')}

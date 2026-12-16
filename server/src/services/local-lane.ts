@@ -148,7 +148,9 @@ export async function localStatus(db: Db, probeMs = 4000): Promise<LocalStatus> 
     reviewModelEffective: pickReviewModel(db),
     reviewCandidates: reviewCandidates(db).slice(0, 40),
     routePref: routePref(),
-    cloudKeys: (db.prepare("SELECT COUNT(*) AS n FROM api_keys WHERE enabled = 1 AND platform != 'custom'").get() as { n: number }).n,
+    // A custom endpoint on the internet (the no-key free cloud models) is cloud too; one on this PC or LAN is not.
+    cloudKeys: (db.prepare("SELECT platform, base_url FROM api_keys WHERE enabled = 1").all() as { platform: string; base_url: string | null }[])
+      .filter(k => k.platform !== 'custom' || (!!k.base_url && !isLoopbackOrPrivateUrl(k.base_url))).length,
   };
 }
 

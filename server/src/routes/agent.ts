@@ -98,10 +98,10 @@ agentRouter.get('/runs/:id', (req, res) => {
 });
 
 agentRouter.post('/runs/:id/approve', (req, res) => {
-  const parsed = z.object({ stepId: z.number().int(), approve: z.boolean() }).strict().safeParse(req.body ?? {});
+  const parsed = z.object({ stepId: z.number().int(), approve: z.boolean(), unprotected: z.boolean().optional() }).strict().safeParse(req.body ?? {});
   if (!parsed.success) return bad(res, 400, 'Invalid approval');
   if (!getRun(String(req.params.id))) return bad(res, 404, 'Run not found');
-  if (!answerApproval(String(req.params.id), parsed.data.stepId, parsed.data.approve)) return bad(res, 409, 'Nothing is waiting for that approval');
+  if (!answerApproval(String(req.params.id), parsed.data.stepId, parsed.data.approve, parsed.data.unprotected)) return bad(res, 409, 'Nothing is waiting for that approval');
   res.json({ success: true });
 });
 

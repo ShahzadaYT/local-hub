@@ -62,8 +62,8 @@ interface ProfileRow {
  */
 export function invalidApiKeyMessage(token: string | undefined): string {
   if (token?.trim().toLowerCase().startsWith('fla_')) {
-    return 'Invalid API key: this is your FreeLLMAPI licence key (fla_...). It unlocks Premium and is not an API key. '
-      + 'Use the Unified API key from the Keys page (it starts with "freellmapi-"), or click "Connect to FreeLLMAPI" on the Agents page.';
+    return 'Invalid API key: this is a licence key (fla_...), not an API key. '
+      + 'Use the API key from the Connect apps page.';
   }
   return 'Invalid API key';
 }

@@ -245,7 +245,7 @@ export function buildModelListing(): ModelListing {
       allListed.push({
         id: g.canonicalId,
         name: g.groupLabel,
-        ownedBy: 'freellmapi',
+        ownedBy: 'localhub',
         available,
         enabled: 1,
         contextWindow: advertisedContextWindow(servableContextWindow(infos.map(i => i.context_window))),

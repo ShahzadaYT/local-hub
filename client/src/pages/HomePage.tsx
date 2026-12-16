@@ -37,6 +37,8 @@ export default function HomePage() {
     queryFn: () => apiFetch<{ engine: { path: string | null }; models: { installed: unknown[]; downloads: Record<string, { status: string }> } }>('/api/setup'),
     refetchInterval: q => (q.state.data && Object.values(q.state.data.models.downloads).some(d => d.status === 'downloading') ? 1000 : 10_000),
   })
+  // Free cloud models or a provider key are enough to start: no download is forced on anyone.
+  const cloud = useQuery({ queryKey: ['local-status'], queryFn: () => apiFetch<{ cloudKeys?: number }>('/api/local/status') })
   const d = setup.data
   if (setup.isPending) return <div className="h-40 animate-pulse rounded-lg bg-muted motion-reduce:animate-none" aria-label="Loading" />
   if (!d) {
@@ -47,7 +49,7 @@ export default function HomePage() {
       </div>
     )
   }
-  if (!d.engine.path || d.models.installed.length === 0) return <SetupPage />
+  if ((!d.engine.path || d.models.installed.length === 0) && !(cloud.data?.cloudKeys ?? 0)) return <SetupPage />
   return (
     <div>
       <PageHeader title="Home" description="What do you want to do?" divider={false} />

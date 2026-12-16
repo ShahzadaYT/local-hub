@@ -447,9 +447,19 @@ export function EngineAndSwitch() {
           return (
             <>
               <RoutePicker
-                options={ANSWER_MODES} legend="How answers are made" cols="sm:grid-cols-2 lg:grid-cols-3"
+                options={ANSWER_MODES.slice(0, 3)} legend="How answers are made" cols="lg:grid-cols-3"
                 value={shown?.id ?? ''} onChange={id => { const m = ANSWER_MODES.find(x => x.id === id); if (m) answer.mutate(m) }} pending={answer.isPending}
               />
+              {/* The two checking modes are for people who go looking; open when one is in use. */}
+              <details className="group mt-2" open={ANSWER_MODES.slice(3).some(m => m.id === shown?.id) || undefined}>
+                <summary className="w-fit cursor-pointer rounded-md px-1 py-1.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Have answers double-checked (slower)</summary>
+                <div className="mt-2">
+                  <RoutePicker
+                    options={ANSWER_MODES.slice(3)} legend="Double-checked answers" cols="lg:grid-cols-2"
+                    value={shown?.id ?? ''} onChange={id => { const m = ANSWER_MODES.find(x => x.id === id); if (m) answer.mutate(m) }} pending={answer.isPending}
+                  />
+                </div>
+              </details>
               {review && !shown && <p className="mt-3 text-xs text-amber-700 dark:text-amber-400">Custom mix: {review.routePref}, {review.defaultMode || 'no extra mode'}. Pick one above to replace it.</p>}
               {review && shown?.cloud && review.cloudKeys === 0 && (
                 <p className="mt-3 text-xs text-amber-700 dark:text-amber-400" role="status">This mode uses the cloud, but there are no cloud keys yet. <Link to="/models/cloud" className="underline">Add free keys</Link>.</p>

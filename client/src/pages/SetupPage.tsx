@@ -320,7 +320,7 @@ export default function SetupPage() {
           <ul className="mt-2 grid gap-1 text-sm">
             <li><Link className="text-primary underline-offset-4 hover:underline focus-visible:underline" to="/playground">Chat with it in the Playground</Link></li>
             <li><Link className="text-primary underline-offset-4 hover:underline focus-visible:underline" to="/keys">Add free cloud keys so cloud models can back it up</Link></li>
-            <li><Link className="text-primary underline-offset-4 hover:underline focus-visible:underline" to="/agents">Connect a coding agent</Link></li>
+            <li><Link className="text-primary underline-offset-4 hover:underline focus-visible:underline" to="/connect">Connect other apps</Link></li>
           </ul>
         </section>
       )}

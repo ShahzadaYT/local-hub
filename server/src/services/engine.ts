@@ -570,10 +570,20 @@ export async function ensureLoaded(db: Db, modelId: string, logFile = defaultLog
       if (state.model?.id === id) throw new LocalLaneError(state.error ?? 'the local model is not available', 503);
       return false;
     }
-    const saved = savedChoice(id);
-    await loadModel(db, { path: model.path, ...saved }, logFile, undefined, true);
+    await loadModel(db, { path: model.path, ...(await choiceFor(model)) }, logFile, undefined, true);
     started = state.model?.id === id;
   }
+}
+
+/** How to load a model nobody has configured: the way the person last ran it, else what is recommended for this PC, so picking a big model just works. */
+async function choiceFor(model: GgufModel): Promise<{ context?: number; settings?: RunSettings; allowPartial?: boolean }> {
+  const saved = savedChoice(model.id);
+  if (saved.context || (saved.settings && Object.keys(saved.settings).length > 0)) return saved;
+  const gpu = await readGpu();
+  if (!gpu) return saved;
+  const rec = recommendSettings(model, 'chat', gpu.freeMiB + usedMiB);
+  // A model that fits needs nothing special: leave it on the ordinary defaults.
+  return rec.fits ? saved : { context: rec.context, settings: rec.settings, allowPartial: rec.allowPartial };
 }
 
 /** Names the hub may route to whatever local model is running. */

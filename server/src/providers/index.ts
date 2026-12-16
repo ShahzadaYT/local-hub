@@ -300,7 +300,7 @@ register(new OpenAICompatProvider({
   baseUrl: 'https://openrouter.ai/api/v1',
   extraHeaders: {
     'HTTP-Referer': 'http://localhost:3001',
-    'X-Title': 'FreeLLMAPI',
+    'X-Title': 'Local Hub',
   },
   // #1403: OpenRouter reports the key's real credit balance and hard limit on
   // its key-info endpoint (outside /api/v1). limit/remaining are USD amounts
@@ -526,7 +526,7 @@ register(new OpenAICompatProvider({
   name: 'Routeway',
   baseUrl: 'https://api.routeway.ai/v1',
   extraHeaders: {
-    'User-Agent': 'Mozilla/5.0 FreeLLMAPI/1.0',
+    'User-Agent': 'Mozilla/5.0 LocalHub/1.0',
   },
 }));
 
@@ -578,7 +578,7 @@ register(new OpenAICompatProvider({
   name: 'NavyAI',
   baseUrl: 'https://api.navy/v1',
   extraHeaders: {
-    'User-Agent': 'FreeLLMAPI/1.0',
+    'User-Agent': 'LocalHub/1.0',
   },
 }));
 

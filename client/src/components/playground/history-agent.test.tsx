@@ -157,7 +157,7 @@ describe('AgentPanel', () => {
     expect((btn('Start agent') as HTMLButtonElement).disabled).toBe(true)
     expect(container.textContent?.toLowerCase()).not.toContain('auto-approve')
     expect(container.textContent?.toLowerCase()).not.toContain('always allow')
-    expect(container.textContent).toContain('waits for your approval')
+    expect(container.textContent).toContain('ask you before every change')
   })
 
   it('starts a run, shows the pending write for approval, and sends the answer', async () => {

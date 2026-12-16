@@ -67,6 +67,7 @@ const CHAIN_KEYWORD_RULES_FILENAME = '20261209_000001_chain_keyword_rules.ts';
 const MODEL_EGRESS_FILENAME = '20261209_000002_model_egress.ts';
 const PLAYGROUND_ATTACHMENTS_FILENAME = '20261211_000001_playground_attachments.ts';
 const AGENT_RUNS_FILENAME = '20261216_000001_agent_runs.ts';
+const LOCAL_HUB_KEY_PREFIX_FILENAME = '20261216_000002_local_hub_key_prefix.ts';
 
 interface SchemaRow {
   type: string;
@@ -181,6 +182,7 @@ describe('migration round trip', () => {
         MODEL_EGRESS_FILENAME,
         PLAYGROUND_ATTACHMENTS_FILENAME,
         AGENT_RUNS_FILENAME,
+        LOCAL_HUB_KEY_PREFIX_FILENAME,
       ]);
     } finally {
       db.close();

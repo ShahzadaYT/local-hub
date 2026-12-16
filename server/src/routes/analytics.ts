@@ -1017,7 +1017,7 @@ analyticsRouter.post('/wrapped/video', async (req: Request, res: Response) => {
   try {
     upstream = await fetch(`${wrappedServiceBase()}/v1/wrapped`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'User-Agent': `FreeLLMAPI/${payload.appVersion ?? 'dev'}` },
+      headers: { 'Content-Type': 'application/json', 'User-Agent': `LocalHub/${payload.appVersion ?? 'dev'}` },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(20_000),
     });
