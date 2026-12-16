@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import type { AgentExtensions } from './mcp-client.js';
 import { runSearch } from './search.js';
 import { projectPrompt } from './projects.js';
+import { applyEdit, searchFiles, undoRun as undoFiles, writeTracked } from './agent-files.js';
 import { loadRun, saveRun } from './agent-store.js';
 import { resolveSkills, skillDir, skillsPrompt, type SkillDoc } from './skills.js';
 
@@ -68,8 +69,18 @@ export interface AgentRun {
   root?: string;
   /** an earlier run in this conversation already read something on this PC */
   readPc?: boolean;
+  /** what to do when the chosen model hits a limit: ask to continue on a cloud model, just do it, or neither */
+  cloudHelp?: CloudHelp;
+  /** this run has been handed to a cloud model */
+  onCloud?: boolean;
+  /** files this run created or changed, relative to the folder */
+  changed?: string[];
+  /** the person pressed Undo on this run */
+  undone?: boolean;
   steps: AgentStep[];
 }
+
+export type CloudHelp = 'ask' | 'auto' | 'off';
 
 export interface ToolCall { name: string; args: Record<string, unknown>; id?: string }
 export interface ChatReply { content: string | null; toolCalls: ToolCall[]; model?: string }
@@ -80,8 +91,12 @@ export type ChatFn = (
   opts: { model?: string; mode?: string; signal: AbortSignal },
 ) => Promise<ChatReply>;
 
-export const DEFAULT_MAX_STEPS = 12;
-export const HARD_MAX_STEPS = 40;
+export const DEFAULT_MAX_STEPS = 25;
+export const HARD_MAX_STEPS = 60;
+/** Extra model calls a run gets when a cloud model takes it over. */
+const CLOUD_EXTRA_STEPS = 15;
+/** Failed tool calls in a row before the run counts as stuck. */
+const STUCK_AFTER = 3;
 const MAX_READ = 64 * 1024;
 const MAX_WRITE = 1024 * 1024;
 const MAX_OUT = 8000;
@@ -126,8 +141,16 @@ const TOOL_DEFS = {
     description: 'Read a text file inside the working folder.',
     parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
   },
+  search_files: {
+    description: 'Search all files in the working folder for a word or phrase (names and contents). Returns file:line: text. Use this to find things before reading files.',
+    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+  },
+  edit_file: {
+    description: 'Change part of an existing file: replaces old_text (copied exactly from the file, unique in it) with new_text. Prefer this to write_file for any change to a file that exists. The person must approve it.',
+    parameters: { type: 'object', properties: { path: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' } }, required: ['path', 'old_text', 'new_text'] },
+  },
   write_file: {
-    description: 'Create or overwrite a text file inside the working folder. The person must approve it.',
+    description: 'Create a new text file (or replace a whole file) inside the working folder. The person must approve it.',
     parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },
   },
   run_command: {
@@ -151,8 +174,8 @@ const TOOL_DEFS = {
 type ToolName = keyof typeof TOOL_DEFS;
 const WEB_TOOLS: ReadonlySet<string> = new Set(['web_search', 'fetch_url']);
 /** Tools whose result can contain something private from this PC. */
-const readsThisPc = (tool?: string) => !!tool && (['list_folder', 'read_file', 'run_command', 'read_skill_file'].includes(tool) || tool.startsWith('ext_'));
-const NEEDS_APPROVAL: ReadonlySet<string> = new Set(['write_file', 'run_command']);
+const readsThisPc = (tool?: string) => !!tool && (['list_folder', 'read_file', 'search_files', 'edit_file', 'run_command', 'read_skill_file'].includes(tool) || tool.startsWith('ext_'));
+const NEEDS_APPROVAL: ReadonlySet<string> = new Set(['write_file', 'edit_file', 'run_command']);
 const needsApproval = (tool: string) => NEEDS_APPROVAL.has(tool) || tool.startsWith('ext_');
 
 export function toolList(allowWeb: boolean, hasSkills = false): ToolName[] {
@@ -235,6 +258,11 @@ function runCommand(command: string, cwd: string, signal: AbortSignal): Promise<
   });
 }
 
+function noteChange(run: AgentRun, file: string): void {
+  const rel = path.relative(run.folder, file);
+  if (!run.changed?.includes(rel)) run.changed = [...(run.changed ?? []), rel];
+}
+
 async function executeTool(run: AgentRun, name: string, args: Record<string, unknown>, signal: AbortSignal, exts?: AgentExtensions, skills: SkillDoc[] = []): Promise<string> {
   if (name.startsWith('ext_')) {
     if (!exts?.tools.some(t => t.name === name)) throw new AgentError(`Unknown or disabled tool: ${name}`);
@@ -261,9 +289,21 @@ async function executeTool(run: AgentRun, name: string, args: Record<string, unk
       const file = safePath(run.folder, str('path'));
       const content = str('content');
       if (Buffer.byteLength(content) > MAX_WRITE) throw new AgentError('File too large (1 MB limit)');
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, content);
+      writeTracked(run.id, run.folder, file, content);
+      noteChange(run, file);
       return `Wrote ${Buffer.byteLength(content)} bytes to ${path.relative(run.folder, file) || '.'}`;
+    }
+    case 'edit_file': {
+      const file = safePath(run.folder, str('path'));
+      const next = applyEdit(file, str('old_text'), str('new_text'));
+      writeTracked(run.id, run.folder, file, next);
+      noteChange(run, file);
+      return `Edited ${path.relative(run.folder, file)}`;
+    }
+    case 'search_files': {
+      const query = str('query').trim();
+      if (!query) throw new AgentError('Empty search');
+      return searchFiles(fs.realpathSync(run.folder), query);
     }
     case 'read_skill_file': {
       const sk = skills.find(x => x.id === str('skill') || x.name === str('skill'));
@@ -334,7 +374,8 @@ const approvals = new Map<string, { stepId: number; resolve: (ok: boolean) => vo
 
 const systemPrompt = (run: AgentRun, exts?: AgentExtensions, skills: SkillDoc[] = []) =>
   `You are a careful assistant working in the folder "${run.folder}". Use the tools to do the task; paths are relative to that folder and nothing outside it can be touched.\n` +
-  `Tools: ${[...toolList(run.allowWeb, skills.length > 0), ...(exts?.tools.map(t => t.name) ?? [])].join(', ')}. write_file, run_command and every ext_ tool wait for the person to approve each call, so make each one count and explain briefly why.\n` +
+  `Tools: ${[...toolList(run.allowWeb, skills.length > 0), ...(exts?.tools.map(t => t.name) ?? [])].join(', ')}. write_file, edit_file, run_command and every ext_ tool wait for the person to approve each call, so make each one count and explain briefly why.\n` +
+  `To find something, use search_files first. To change a file that exists, read it and use edit_file with a small exact snippet; do not rewrite whole files.\n` +
   `Call one tool at a time and wait for its result. If you cannot use native tool calls, reply with only: <tool_call>{"name":"<tool>","arguments":{...}}</tool_call>\n` +
   `When the task is finished, reply in plain text with a short summary and call no tool.` + projectPrompt(run.folder) + skillsPrompt(skills);
 
@@ -356,10 +397,10 @@ const persist = (run: AgentRun) => saveRun(run, transcripts.get(run.id) ?? []);
 export function listRuns(): AgentRun[] { return [...runs.values()].sort((a, b) => b.createdAt - a.createdAt); }
 
 export function startRun(
-  input: { task: string; folder: string; model?: string; mode?: string; maxSteps?: number; allowWeb?: boolean; skills?: string[]; followUp?: string },
+  input: { task: string; folder: string; model?: string; mode?: string; maxSteps?: number; allowWeb?: boolean; skills?: string[]; followUp?: string; cloudHelp?: CloudHelp },
   chat: ChatFn,
   openExtensions?: () => Promise<AgentExtensions>,
-  opts: { scheduled?: boolean; save?: boolean } = {},
+  opts: { scheduled?: boolean; save?: boolean; cloudReady?: () => boolean } = {},
 ): AgentRun {
   const task = (input.task ?? '').trim();
   if (!task) throw new AgentError('Say what the agent should do');
@@ -385,6 +426,7 @@ export function startRun(
     maxSteps: Math.min(Math.max(Math.floor(input.maxSteps ?? DEFAULT_MAX_STEPS) || DEFAULT_MAX_STEPS, 1), HARD_MAX_STEPS),
     modelCalls: 0, allowWeb: input.allowWeb === true, extensionTools: [], skills: [], model: input.model, mode: input.mode,
     createdAt: Date.now(), ...(opts.scheduled ? { scheduled: true } : {}), steps: [],
+    cloudHelp: input.cloudHelp ?? 'off',
   };
   if (parent && (parent.readPc || parent.steps.some(s => s.kind === 'tool' && s.status === 'done' && readsThisPc(s.tool)))) run.readPc = true;
   // The parent's system prompt is dropped: this run writes its own (tools and skills can differ).
@@ -397,7 +439,7 @@ export function startRun(
   controllers.set(run.id, ctl);
   const skills = resolveSkills(input.skills);
   run.skills = skills.map(x => x.name);
-  void loop(run, chat, ctl, openExtensions, skills, prior).finally(() => controllers.delete(run.id));
+  void loop(run, chat, ctl, openExtensions, skills, prior, opts.cloudReady ?? (() => false)).finally(() => controllers.delete(run.id));
   return run;
 }
 
@@ -408,9 +450,64 @@ function addStep(run: AgentRun, s: Omit<AgentStep, 'id' | 'at'>): AgentStep {
   return step;
 }
 
-async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExtensions?: () => Promise<AgentExtensions>, skills: SkillDoc[] = [], prior: ChatMessage[] = []): Promise<void> {
+/** Room for a local model with a small context: older tool output is shortened in what is sent, not in what is kept. */
+export function fitMessages(messages: ChatMessage[], budget = 48_000): ChatMessage[] {
+  const size = messages.reduce((t, m) => t + (m.content?.length ?? 0), 0);
+  if (size <= budget) return [...messages];
+  const keep = messages.length - 6;
+  return messages.map((m, i) => (i < keep && (m.role === 'tool' || (m.role === 'user' && m.content?.startsWith('Tool result for'))) && m.content && m.content.length > 400
+    ? { ...m, content: `${m.content.slice(0, 400)}\n…[older output shortened; run the tool again if you need it]` }
+    : m));
+}
+
+/**
+ * A reply with no tool call that only announces the next action ("Now the third file.",
+ * "Let me search for it:"). It is not an answer, and taking it for one ends the job halfway.
+ */
+export function announcesMoreWork(text: string | null): boolean {
+  // Dots inside file names (a.txt) are not sentence ends; "let me know" closes an answer.
+  const t = (text ?? '').trim().replace(/\.(?=\w)/g, '_');
+  if (!t || t.length > 300 || /let me know/i.test(t)) return false;
+  return /[:…]$|\.\.\.$/.test(t) || /(^|[.!]\s+)(now[, ]|next[, ]|let me\b|let's\b|i'll\b|i will\b|i am going to\b|i'm going to\b)[^.!?]*[.!]?$/i.test(t);
+}
+
+async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExtensions?: () => Promise<AgentExtensions>, skills: SkillDoc[] = [], prior: ChatMessage[] = [], cloudReady: () => boolean = () => false): Promise<void> {
   const { signal } = ctl;
   let exts: AgentExtensions | undefined;
+
+  /** Wait for the person to answer a pending step. False = refused. Throws if they pressed Stop. */
+  const ask = async (step: AgentStep): Promise<boolean> => {
+    run.status = 'waiting';
+    persist(run);
+    announce(run);
+    const ok = await new Promise<boolean>(resolve => {
+      approvals.set(run.id, { stepId: step.id, resolve });
+      signal.addEventListener('abort', () => resolve(false), { once: true });
+    });
+    approvals.delete(run.id);
+    if (signal.aborted) { step.status = 'denied'; throw new DOMException('stopped', 'AbortError'); }
+    run.status = 'running';
+    step.status = ok ? 'approved' : 'denied';
+    return ok;
+  };
+
+  let cloudOffered = false;
+  /** The chosen model hit a limit. Hand the run to a cloud model if the person allows it. True = carry on, on cloud. */
+  const cloudTakeover = async (reason: string): Promise<boolean> => {
+    if (cloudOffered || run.onCloud || run.mode === 'cloud' || (run.cloudHelp ?? 'off') === 'off' || !cloudReady()) return false;
+    cloudOffered = true;
+    const auto = run.cloudHelp === 'auto';
+    const step = addStep(run, { kind: 'tool', tool: 'use_cloud', args: { reason }, needsApproval: !auto, status: auto ? 'approved' : 'pending' });
+    if (!auto && !(await ask(step))) { step.result = 'Kept on the current model.'; return false; }
+    step.status = 'done';
+    step.result = 'A cloud model took over.';
+    run.onCloud = true;
+    run.mode = 'cloud';
+    run.model = undefined;
+    run.maxSteps = Math.max(run.maxSteps, run.modelCalls + CLOUD_EXTRA_STEPS);
+    return true;
+  };
+
   try {
     if (openExtensions) {
       exts = await openExtensions();
@@ -418,20 +515,42 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
       for (const err of exts.errors) addStep(run, { kind: 'error', text: `Extension not available: ${err}` });
     }
     if (signal.aborted) throw new DOMException('stopped', 'AbortError');
-  // ponytail: the whole conversation is resent each turn; summarise older turns if local context windows overflow.
-  const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt(run, exts, skills) }, ...prior, { role: 'user', content: run.task }];
-  transcripts.set(run.id, messages);
-  const tools = [
-    ...toolSchemas(run.allowWeb, skills.length > 0),
-    ...(exts?.tools ?? []).map(t => ({ type: 'function', function: { name: t.name, description: `[extension ${t.server}] ${t.description}`, parameters: t.inputSchema } })),
-  ];
-  const allowedNames = [...toolList(run.allowWeb, skills.length > 0), ...run.extensionTools];
-    while (run.modelCalls < run.maxSteps) {
+    const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt(run, exts, skills) }, ...prior, { role: 'user', content: run.task }];
+    transcripts.set(run.id, messages);
+    const tools = [
+      ...toolSchemas(run.allowWeb, skills.length > 0),
+      ...(exts?.tools ?? []).map(t => ({ type: 'function', function: { name: t.name, description: `[extension ${t.server}] ${t.description}`, parameters: t.inputSchema } })),
+    ];
+    const allowedNames = [...toolList(run.allowWeb, skills.length > 0), ...run.extensionTools];
+    let failures = 0;
+    let nudges = 0;
+    for (;;) {
       if (signal.aborted) throw new DOMException('stopped', 'AbortError');
+      if (run.modelCalls >= run.maxSteps) {
+        if (await cloudTakeover(`It used all ${run.maxSteps} steps without finishing.`)) continue;
+        addStep(run, { kind: 'error', text: `Stopped at the step limit (${run.maxSteps} model calls).` });
+        run.status = 'limit';
+        return;
+      }
       run.modelCalls++;
-      const reply = await chat(messages, tools, { model: run.model, mode: run.mode, signal });
+      let reply: ChatReply;
+      try {
+        reply = await chat(fitMessages(messages), tools, { model: run.model, mode: run.mode, signal });
+      } catch (e) {
+        if (signal.aborted) throw e;
+        const why = e instanceof Error ? e.message : String(e);
+        if (await cloudTakeover(`The model could not answer: ${why.slice(0, 300)}`)) continue;
+        throw e;
+      }
       const calls = reply.toolCalls.length ? reply.toolCalls : parseTextToolCalls(reply.content, allowedNames);
       if (calls.length === 0) {
+        if (!reply.content?.trim() && await cloudTakeover('The model gave an empty answer.')) continue;
+        if (nudges < 2 && announcesMoreWork(reply.content)) {
+          nudges++;
+          addStep(run, { kind: 'model', text: reply.content!.trim(), model: reply.model });
+          messages.push({ role: 'assistant', content: reply.content }, { role: 'user', content: 'You said what you will do next but did not call a tool. Call the tool now. If the whole task is already finished, give your final answer instead.' });
+          continue;
+        }
         messages.push({ role: 'assistant', content: reply.content ?? '' });
         addStep(run, { kind: 'final', text: reply.content ?? '', model: reply.model });
         run.status = 'done';
@@ -440,40 +559,46 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
       if (reply.content?.trim()) addStep(run, { kind: 'model', text: reply.content.trim(), model: reply.model });
       // One tool per turn: a small model that batches calls gets the first
       // answered and is told to continue, which keeps approvals one at a time.
-      const call = calls[0];
-      messages.push({ role: 'assistant', content: reply.content ?? '' });
-      const needs = needsApproval(call.name)
-        || (WEB_TOOLS.has(call.name) && (run.readPc || run.steps.some(s => s.kind === 'tool' && s.status === 'done' && readsThisPc(s.tool))));
+      const call = calls[0]!;
+      // A native call goes into the history as a native call. Recording it as prose teaches the model to
+      // answer in prose, and it stops calling tools a few steps in. Models that write calls as text keep text.
+      const native = reply.toolCalls.length > 0;
+      const callId = call.id || `call_${run.steps.length + 1}`;
+      messages.push(native
+        ? { role: 'assistant', content: reply.content ?? '', tool_calls: [{ id: callId, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } }] }
+        : { role: 'assistant', content: reply.content ?? '' });
+      const answer = (text: string): void => {
+        messages.push(native ? { role: 'tool', tool_call_id: callId, content: text } : { role: 'user', content: `Tool result for ${call.name}:\n${text}` });
+      };
+
+      // An edit that cannot apply goes straight back to the model: nobody should be asked to approve it.
+      let invalid: string | null = null;
+      if (call.name === 'edit_file') {
+        try { applyEdit(safePath(run.folder, String(call.args.path ?? '')), String(call.args.old_text ?? ''), String(call.args.new_text ?? '')); }
+        catch (e) { invalid = e instanceof Error ? e.message : String(e); }
+      }
+      const needs = !invalid && (needsApproval(call.name)
+        || (WEB_TOOLS.has(call.name) && (run.readPc || run.steps.some(s => s.kind === 'tool' && s.status === 'done' && readsThisPc(s.tool)))));
       const step = addStep(run, { kind: 'tool', tool: call.name, args: call.args, needsApproval: needs, status: needs ? 'pending' : 'approved' });
-      if (needs) {
-        run.status = 'waiting';
-        announce(run);
-        const ok = await new Promise<boolean>(resolve => {
-          approvals.set(run.id, { stepId: step.id, resolve });
-          signal.addEventListener('abort', () => resolve(false), { once: true });
-        });
-        approvals.delete(run.id);
-        if (signal.aborted) { step.status = 'denied'; throw new DOMException('stopped', 'AbortError'); }
-        run.status = 'running';
-        step.status = ok ? 'approved' : 'denied';
-        if (!ok) {
-          step.result = 'The person refused this action.';
-          messages.push({ role: 'user', content: `Tool result for ${call.name}: the person refused this action. Choose another way or finish.` });
-          continue;
-        }
+      if (needs && !(await ask(step))) {
+        step.result = 'The person refused this action.';
+        answer('The person refused this action. Choose another way or finish.');
+        continue;
       }
       try {
+        if (invalid) throw new AgentError(invalid);
         step.result = clip(await executeTool(run, call.name, call.args, signal, exts, skills), 12_000);
         step.status = 'done';
+        failures = 0;
       } catch (e) {
         if (signal.aborted) { step.status = 'failed'; step.result = 'stopped'; throw new DOMException('stopped', 'AbortError'); }
         step.status = 'failed';
         step.result = e instanceof Error ? e.message : String(e);
+        failures++;
       }
-      messages.push({ role: 'user', content: `Tool result for ${call.name}:\n${step.result}${calls.length > 1 ? '\n(Only your first tool call was run. Call the next one now.)' : ''}` });
+      answer(`${step.result}${calls.length > 1 ? '\n(Only your first tool call was run. Call the next one now.)' : ''}`);
+      if (failures >= STUCK_AFTER && await cloudTakeover(`It tried ${failures} things in a row that did not work.`)) failures = 0;
     }
-    addStep(run, { kind: 'error', text: `Stopped at the step limit (${run.maxSteps} model calls).` });
-    run.status = 'limit';
   } catch (e) {
     if (signal.aborted) {
       addStep(run, { kind: 'error', text: 'Stopped by you.' });
@@ -486,6 +611,19 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
     exts?.close();
     persist(run);
   }
+}
+
+/** Put back the files a finished run changed. */
+export function undoRunChanges(runId: string): { restored: string[]; skipped: string[] } {
+  const stored = runs.has(runId) ? null : loadRun(runId);
+  const run = runs.get(runId) ?? stored?.run;
+  if (!run) throw new AgentError('Run not found');
+  if (run.status === 'running' || run.status === 'waiting') throw new AgentError('Wait for the agent to finish, or press Stop first.');
+  if (!run.changed?.length || run.undone) throw new AgentError('There is nothing to undo here.');
+  const result = undoFiles(runId, rel => safePath(run.folder, rel));
+  if (result.restored.length > 0 && result.skipped.length === 0) run.undone = true;
+  saveRun(run, transcripts.get(runId) ?? stored?.messages ?? []);
+  return result;
 }
 
 /** Answer the pending approval. Returns false when nothing is waiting for that step. */

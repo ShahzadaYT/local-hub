@@ -1,11 +1,12 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { getUnifiedApiKey } from '../db/index.js';
+import { getDb, getUnifiedApiKey } from '../db/index.js';
+import { reviewCandidates } from '../services/hub-modes.js';
 import { loadExtensions, openEnabledExtensions, type AgentExtensions } from '../services/mcp-client.js';
 import { deleteThread, listThreads, reviveStored, threadRuns } from '../services/agent-store.js';
 import {
-  AgentError, answerApproval, getRun, hubChat, listRuns, startRun, stopRun, toolList, type ChatFn,
+  AgentError, answerApproval, getRun, undoRunChanges, hubChat, listRuns, startRun, stopRun, toolList, type ChatFn,
 } from '../services/agent.js';
 
 // /api/agent: start a run, poll it, approve or deny the pending step, stop.
@@ -27,6 +28,8 @@ export const startSchema = z.object({
   allowWeb: z.boolean().optional(),
   // Id of the finished run this message replies to: same folder, same conversation.
   followUp: z.string().max(100).optional(),
+  // When the chosen model hits a limit: ask to continue on a cloud model, do it, or neither.
+  cloudHelp: z.enum(['ask', 'auto', 'off']).optional(),
   skills: z.array(z.string().max(60)).max(30).optional(),
   // Extension ids to use; omitted = every switched-on extension. A switched-off one is never used.
   extensions: z.array(z.string().max(80)).max(20).optional(),
@@ -40,7 +43,7 @@ export function launchRun(port: number, input: StartInput, opts: { scheduled?: b
   // Only touch the extension code when at least one is in play.
   const open = list.length > 0 ? (): Promise<AgentExtensions> => openEnabledExtensions(list) : undefined;
   const { extensions: _ids, ...rest } = input;
-  return startRun(rest, chatOverride ?? hubChat(base, getUnifiedApiKey()), open, opts);
+  return startRun(rest, chatOverride ?? hubChat(base, getUnifiedApiKey()), open, { ...opts, cloudReady: () => reviewCandidates(getDb()).length > 0 });
 }
 
 const bad = (res: Response, status: number, message: string) => res.status(status).json({ error: { message } });
@@ -100,6 +103,16 @@ agentRouter.post('/runs/:id/approve', (req, res) => {
   if (!getRun(String(req.params.id))) return bad(res, 404, 'Run not found');
   if (!answerApproval(String(req.params.id), parsed.data.stepId, parsed.data.approve)) return bad(res, 409, 'Nothing is waiting for that approval');
   res.json({ success: true });
+});
+
+agentRouter.post('/runs/:id/undo', (req, res) => {
+  if (!getRun(String(req.params.id))) return bad(res, 404, 'Run not found');
+  try {
+    res.json(undoRunChanges(String(req.params.id)));
+  } catch (e) {
+    if (e instanceof AgentError) return bad(res, 409, e.message);
+    throw e;
+  }
 });
 
 agentRouter.post('/runs/:id/stop', (req, res) => {

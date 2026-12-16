@@ -112,7 +112,7 @@ export function fire(id: string, port: number, now = Date.now()): AgentRun {
   if (!recipe) throw new Error('Its recipe was deleted');
   const run = launchRun(port, {
     task: fillPrompt(recipe.prompt, s.values), folder: recipe.folder, mode: recipe.mode, maxSteps: recipe.maxSteps,
-    allowWeb: recipe.allowWeb, skills: recipe.skills, extensions: recipe.extensions,
+    allowWeb: recipe.allowWeb, skills: recipe.skills, extensions: recipe.extensions, cloudHelp: 'ask',
   }, { scheduled: true });
   live.set(id, { run, name: recipe.name, startedAt: now });
   patch(id, { runId: run.id, lastAt: now, lastStatus: 'running', lastMessage: undefined });
