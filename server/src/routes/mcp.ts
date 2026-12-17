@@ -1,3 +1,4 @@
+import { routePref } from '../services/route-pref.js';
 import { Router } from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { getDb, getUnifiedApiKey, getSetting } from '../db/index.js';
@@ -427,7 +428,119 @@ interface McpTool {
 
 const READ_ONLY_LOCAL = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
+// ── Tandemind's own tools: who answers, and who checks ──────────────────────
+
+/** Tools that change Tandemind itself. Hidden and refused unless the owner switches them on. */
+const ADMIN_TOOLS: ReadonlySet<string> = new Set(['set_routing_strategy', 'clear_cache']);
+export const MCP_ADMIN_SETTING = 'mcp_admin_tools';
+const adminAllowed = () => getSetting(MCP_ADMIN_SETTING) === 'on';
+const visible = (name: string) => !ADMIN_TOOLS.has(name) || adminAllowed();
+
+function refuseCloudOnPrivate(): void {
+  if (routePref() === 'local-only') throw new Error('Tandemind is set to Private, so nothing may go to a cloud model. Use ask_local, or ask the user to switch Tandemind to Automatic on its Home page.');
+}
+
+/** One question to the hub in a given mode. Returns the text and who produced or checked it. */
+async function askInMode(mode: string, messages: { role: string; content: string }[], req: Request, res: Response): Promise<{ answer: string; answered_by: string }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 240_000);
+  const abort = () => controller.abort();
+  res.once('close', abort);
+  try {
+    const response = await fetch(loopbackChatCompletionsUrl(req), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getUnifiedApiKey()}`, 'x-hub-mode': mode },
+      body: JSON.stringify({ model: 'auto', messages, stream: false }),
+      signal: controller.signal,
+    });
+    const payload: any = await response.json().catch(() => null);
+    if (!response.ok) {
+      const why = sanitizeProviderErrorMessage(payload?.error?.message ?? `HTTP ${response.status}`);
+      if (/no local|local model|local backend/i.test(why)) throw new Error(`No model is running on the user's PC (${why}). Ask them to open Tandemind > Models and press Load.`);
+      throw new Error(why);
+    }
+    const answer = assistantText(payload).trim();
+    if (!answer) throw new Error('The model returned an empty answer. Try again.');
+    let by = typeof payload?.model === 'string' ? payload.model : 'unknown';
+    try {
+      const raw = response.headers.get('x-hub-route');
+      const route = raw ? JSON.parse(decodeURIComponent(raw)) as { hops: { where: string; model: string; did: string }[] } : null;
+      if (route?.hops?.length) by = route.hops.map(h => `${h.did} by ${h.where === 'pc' ? "the user's PC" : 'cloud'} (${h.model})`).join(', then ');
+    } catch { /* keep the model name */ }
+    return { answer, answered_by: by };
+  } catch (e) {
+    if (controller.signal.aborted) throw new Error('Tandemind did not get an answer within 4 minutes.');
+    throw e;
+  } finally {
+    clearTimeout(timeout);
+    res.off('close', abort);
+  }
+}
+
+const promptSchema = z.object({ prompt: z.string().min(1).max(400_000), system: z.string().min(1).max(50_000).optional() }).strict();
+const opinionSchema = z.object({
+  question: z.string().min(1).max(200_000),
+  answer: z.string().min(1).max(200_000).optional(),
+  checker: z.enum(['local', 'cloud']).default('local'),
+}).strict();
+function parseArgs<T>(schema: z.ZodType<T>, args: unknown): T {
+  const r = schema.safeParse(args);
+  if (!r.success) throw new Error(`Invalid arguments: ${r.error.issues.map(i => `${i.path.join('.') || 'arguments'}: ${i.message}`).slice(0, 5).join(', ')}`);
+  return r.data;
+}
+const chatMessages = (a: { prompt: string; system?: string }) => [...(a.system ? [{ role: 'system', content: a.system }] : []), { role: 'user', content: a.prompt }];
+const promptInput = {
+  type: 'object', additionalProperties: false, required: ['prompt'],
+  properties: {
+    prompt: { type: 'string', description: 'The complete question or task, including any text it needs. The model sees nothing else.' },
+    system: { type: 'string', description: 'Optional instructions for how to answer.' },
+  },
+};
+
+const TANDEMIND_TOOLS: Record<string, McpTool> = {
+  ask_local: {
+    title: 'Ask the model on this PC',
+    description: "Ask the AI model running on the user's own computer through Tandemind. Nothing is sent to any cloud service. Good for private material, or to save cloud tokens on bounded tasks (summaries, rewrites, classification, simple code). Needs a model loaded in Tandemind; the first call may wait while it loads.",
+    inputSchema: promptInput,
+    annotations: READ_ONLY_LOCAL,
+    run: (args, req, res) => askInMode('private', chatMessages(parseArgs(promptSchema, args)), req, res),
+  },
+  ask_cloud: {
+    title: 'Ask a free cloud model',
+    description: 'Ask one of the free cloud models connected to Tandemind. The prompt leaves the user\'s computer and free services may log it, so do not include private material. Refused while Tandemind is set to Private.',
+    inputSchema: promptInput,
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+    run: (args, req, res) => { refuseCloudOnPrivate(); return askInMode('cloud', chatMessages(parseArgs(promptSchema, args)), req, res); },
+  },
+  second_opinion: {
+    title: 'Get a second opinion',
+    description: "Have a second model check work. Pass `question` and `answer` to have your own answer reviewed by the model on the user's PC (checker: local, the default) or by a free cloud model (checker: cloud). Pass only `question` to have Tandemind answer it with one side drafting and the other checking. checker: cloud sends the text off the computer and is refused while Tandemind is set to Private.",
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['question'],
+      properties: {
+        question: { type: 'string', description: 'What was asked or what the work is supposed to do.' },
+        answer: { type: 'string', description: 'The answer, code or text to check. Omit to have Tandemind write and check an answer itself.' },
+        checker: { type: 'string', enum: ['local', 'cloud'], description: "Who does the checking. local = the model on the user's PC (default), cloud = a free cloud model." },
+      },
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+    run: (args, req, res) => {
+      const a = parseArgs(opinionSchema, args);
+      if (a.answer === undefined) {
+        refuseCloudOnPrivate();
+        return askInMode(a.checker === 'cloud' ? 'draft-review' : 'cloud-review', [{ role: 'user', content: a.question }], req, res);
+      }
+      if (a.checker === 'cloud') refuseCloudOnPrivate();
+      return askInMode(a.checker === 'cloud' ? 'cloud' : 'private', [
+        { role: 'system', content: 'You review an answer written by someone else. Check facts, numbers, logic and code. If it is correct and complete, say so in one line. Otherwise list the concrete problems, most important first, each with the fix. Be brief.' },
+        { role: 'user', content: `QUESTION:\n${a.question}\n\nANSWER TO CHECK:\n${a.answer}` },
+      ], req, res);
+    },
+  },
+};
+
 const TOOLS: Record<string, McpTool> = {
+  ...TANDEMIND_TOOLS,
   ask_local_hub: {
     title: 'Ask Tandemind',
     description: 'Use this when the user explicitly wants a Tandemind model to answer, analyze, rewrite, summarize, or generate text. Routes through the configured free-provider pool. Defaults to the server\'s MCP_INFERENCE_DEFAULT_MODEL (auto when unset). Returns the answer plus model, routing, cache, execution, and token-usage metadata.',
@@ -595,15 +708,15 @@ async function dispatchRpc(msg: JsonRpcRequest, id: number | string | null, req:
       return rpcResult(id, {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'local-hub', version: '1.0.0' },
-        instructions: 'Use ask_local_hub when the user explicitly asks Tandemind or one of its models to perform a text task. Use healthcheck before troubleshooting availability; list_models for model choice; provider_health, provider_list, usage_summary, cache_stats, compression_stats, quota_outlook, and routing_info for diagnostics. set_routing_strategy changes server state. web_search searches the web through the configured search providers. clear_cache flushes cached responses.',
+        serverInfo: { name: 'tandemind', version: '1.2.0' },
+        instructions: "Tandemind gives you models on the user's own PC and free cloud models. Use ask_local for work that should stay on their computer, ask_cloud for a free cloud model, and second_opinion to have another model check an answer or a piece of work. web_search searches the web. The remaining tools are for choosing a specific model or diagnosing problems.",
       });
     }
     case 'ping':
       return rpcResult(id, {});
     case 'tools/list':
       return rpcResult(id, {
-        tools: Object.entries(TOOLS).map(([name, t]) => ({
+        tools: Object.entries(TOOLS).filter(([name]) => visible(name)).map(([name, t]) => ({
           name,
           title: t.title,
           description: t.description,
@@ -618,7 +731,7 @@ async function dispatchRpc(msg: JsonRpcRequest, id: number | string | null, req:
       // name:"constructor"/"toString" passed the !tool check and died inside
       // the try as a confusing tool-level error instead of -32602.
       const tool = typeof name === 'string' && Object.hasOwn(TOOLS, name) ? TOOLS[name] : undefined;
-      if (!tool) return rpcError(id, -32602, `Unknown tool: ${name}`);
+      if (!tool || !visible(name)) return rpcError(id, -32602, `Unknown tool: ${name}`);
       try {
         const args = (msg.params?.arguments as Record<string, unknown>) ?? {};
         return rpcResult(id, toolJson(await tool.run(args, req, res)));

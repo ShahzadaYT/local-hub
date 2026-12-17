@@ -1,3 +1,4 @@
+import { McpSection } from '@/components/mcp-section'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { PageHeader } from '@/components/page-header'
@@ -53,6 +54,7 @@ export default function ConnectPage() {
           <p className="text-xs text-muted-foreground">Replace <code className="font-mono">YOUR_KEY</code> with the key above.</p>
           {connectGuides(origin).map(g => <Guide key={g.name} {...g} />)}
         </section>
+        <McpSection origin={origin} />
         <ClientProfilesSection />
       </div>
     </div>

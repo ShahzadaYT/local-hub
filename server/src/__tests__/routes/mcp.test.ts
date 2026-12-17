@@ -34,6 +34,7 @@ describe('MCP server (/mcp, stateless Streamable HTTP)', () => {
   beforeAll(() => {
     process.env.ENCRYPTION_KEY = '0'.repeat(64);
     initDb(':memory:');
+    setSetting('mcp_admin_tools', 'on');
     app = createApp();
     // MCP is opt-in since #925 — these tests exercise the tool surface itself.
     setSetting('enable_mcp', '1');
@@ -55,7 +56,7 @@ describe('MCP server (/mcp, stateless Streamable HTTP)', () => {
     expect(status).toBe(200);
     expect(body.result.protocolVersion).toBe('2025-06-18');
     expect(body.result.capabilities.tools).toBeDefined();
-    expect(body.result.serverInfo.name).toBe('local-hub');
+    expect(body.result.serverInfo.name).toBe('tandemind');
 
     const unknown = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '1999-01-01' } });
     expect(unknown.body.result.protocolVersion).toBe('2025-06-18');
@@ -132,6 +133,8 @@ describe('MCP server (/mcp, stateless Streamable HTTP)', () => {
     const { body } = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
     const names = body.result.tools.map((t: any) => t.name).sort();
     expect(names).toEqual([
+      'ask_cloud',
+      'ask_local',
       'ask_local_hub',
       'cache_stats',
       'clear_cache',
@@ -142,6 +145,7 @@ describe('MCP server (/mcp, stateless Streamable HTTP)', () => {
       'provider_list',
       'quota_outlook',
       'routing_info',
+      'second_opinion',
       'set_routing_strategy',
       'usage_summary',
       'web_search',
@@ -314,5 +318,30 @@ describe('MCP server (/mcp, stateless Streamable HTTP)', () => {
     const res = await fetch(`http://127.0.0.1:${addr.port}/mcp`);
     server.close();
     expect(res.status).toBe(405);
+  });
+});
+
+describe('Tandemind tools and locked admin tools', () => {
+  const call = (name: string, args: object) => rpc({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name, arguments: args } });
+  it('hides and refuses the tools that change settings until the owner allows them', async () => {
+    setSetting('mcp_admin_tools', 'off');
+    try {
+      const { body } = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+      const names = body.result.tools.map((t: any) => t.name);
+      expect(names).toEqual(expect.arrayContaining(['ask_local', 'ask_cloud', 'second_opinion']));
+      expect(names).not.toContain('set_routing_strategy');
+      expect(names).not.toContain('clear_cache');
+      expect((await call('clear_cache', {})).body.error.code).toBe(-32602);
+    } finally { setSetting('mcp_admin_tools', 'on'); }
+  });
+  it('refuses anything that would use the cloud while Tandemind is on Private', async () => {
+    setSetting('hub_route_pref', 'local-only');
+    try {
+      for (const [name, args] of [['ask_cloud', { prompt: 'hi' }], ['second_opinion', { question: 'q', answer: 'a', checker: 'cloud' }], ['second_opinion', { question: 'q' }]] as const) {
+        const { body } = await call(name, args);
+        expect(body.result.isError).toBe(true);
+        expect(JSON.stringify(body.result)).toContain('Private');
+      }
+    } finally { setSetting('hub_route_pref', 'local-first'); }
   });
 });
