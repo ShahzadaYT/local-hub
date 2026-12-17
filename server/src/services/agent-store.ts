@@ -25,7 +25,7 @@ function revive(json: string): AgentRun {
     // What it had read by then is unknown, so assume it had read something.
     run.readPc = true;
     for (const s of run.steps) if (s.status === 'pending') s.status = 'denied';
-    run.steps.push({ id: run.steps.length + 1, at: Date.now(), kind: 'error', text: 'Local Hub was closed before this finished.' });
+    run.steps.push({ id: run.steps.length + 1, at: Date.now(), kind: 'error', text: 'Tandemind was closed before this finished.' });
   }
   return run;
 }

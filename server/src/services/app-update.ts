@@ -4,11 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
-// Updates for Local Hub itself, from the releases of its own GitHub repository.
+// Updates for Tandemind itself, from the releases of its own GitHub repository.
 // Nothing is checked or downloaded until a button is pressed.
 // Releases are tagged v<version>-r<N>. Raise BUILD when cutting a release.
 
-export const BUILD = 24;
+export const BUILD = 25;
 const REPO = 'ShahzadaYT/local-hub';
 
 // Once the repository is public this needs nothing on the PC: GitHub's releases API

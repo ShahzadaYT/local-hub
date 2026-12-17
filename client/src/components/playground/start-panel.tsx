@@ -81,7 +81,7 @@ export function AnswerChoice({ onPicked }: { onPicked?: () => void }) {
           </label>
         ))}
       </div>
-      <p className="mt-2 text-center text-[11px] text-muted-foreground">This is one setting for the whole app: it also applies to Cursor, Claude Code and any other app connected to Local Hub.</p>
+      <p className="mt-2 text-center text-[11px] text-muted-foreground">This is one setting for the whole app: it also applies to Cursor, Claude Code and any other app connected to Tandemind.</p>
     </fieldset>
   )
 }

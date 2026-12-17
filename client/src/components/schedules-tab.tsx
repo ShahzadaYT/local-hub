@@ -84,7 +84,7 @@ function ScheduleForm({ recipes, onSaved, onCancel }: { recipes: Recipe[]; onSav
 
 type LoginItem = { get: () => Promise<boolean>; set: (open: boolean) => Promise<unknown> }
 
-/** Desktop app only: schedules run while Local Hub is in the tray, so starting it with Windows is what makes them dependable. */
+/** Desktop app only: schedules run while Tandemind is in the tray, so starting it with Windows is what makes them dependable. */
 function StartWithWindows() {
   const bridge = (window as unknown as { __FREEAPI_LOGIN_ITEM__?: LoginItem }).__FREEAPI_LOGIN_ITEM__
   const qc = useQueryClient()
@@ -96,10 +96,10 @@ function StartWithWindows() {
   return (
     <label className="flex items-center justify-between gap-4 rounded-md border p-3">
       <span className="min-w-0">
-        <span className="block text-sm font-medium">Start Local Hub with Windows</span>
+        <span className="block text-sm font-medium">Start Tandemind with Windows</span>
         <span className="mt-0.5 block text-xs text-muted-foreground">It starts quietly in the tray, so scheduled tasks run without you opening it.</span>
       </span>
-      <Switch checked={data} onCheckedChange={set} aria-label="Start Local Hub with Windows" />
+      <Switch checked={data} onCheckedChange={set} aria-label="Start Tandemind with Windows" />
     </label>
   )
 }
@@ -125,7 +125,7 @@ export function SchedulesTab({ onMakeRecipe }: { onMakeRecipe: () => void }) {
   return (
     <div className="max-w-3xl space-y-4">
       <p className="text-sm text-muted-foreground">
-        Run a recipe by itself, daily, weekly or every few hours. It still waits for you before it writes a file or runs a command, and the result lands in Chat &gt; History. You can close the window and they still run, as long as Local Hub is in the tray. A time it was quit or the PC was asleep for shows as missed.
+        Run a recipe by itself, daily, weekly or every few hours. It still waits for you before it writes a file or runs a command, and the result lands in Chat &gt; History. You can close the window and they still run, as long as Tandemind is in the tray. A time it was quit or the PC was asleep for shows as missed.
       </p>
       <StartWithWindows />
       {isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}

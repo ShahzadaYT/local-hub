@@ -132,10 +132,10 @@ export function tick(port: number, now = Date.now()): void {
   }
   for (const s of loadSchedules()) {
     // Left over from before a restart: the run lived in memory and is gone.
-    if (s.runId && !live.has(s.id) && !getRun(s.runId)) patch(s.id, { runId: undefined, lastStatus: 'interrupted', lastMessage: 'Local Hub was closed before it finished' });
+    if (s.runId && !live.has(s.id) && !getRun(s.runId)) patch(s.id, { runId: undefined, lastStatus: 'interrupted', lastMessage: 'Tandemind was closed before it finished' });
     if (!s.enabled || s.nextAt > now) continue;
     if (now - s.nextAt > GRACE_MS) {
-      patch(s.id, { nextAt: nextAfter(s.when, now), lastStatus: 'missed', lastMessage: 'This PC was asleep, Local Hub was closed, or another scheduled run was still going' });
+      patch(s.id, { nextAt: nextAfter(s.when, now), lastStatus: 'missed', lastMessage: 'This PC was asleep, Tandemind was closed, or another scheduled run was still going' });
       continue;
     }
     if (live.size > 0) continue; // stays due and is retried until the grace period ends

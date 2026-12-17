@@ -1,4 +1,4 @@
-// One command for the Local Hub Windows installer:  npm run dist:localhub
+// One command for the Tandemind Windows installer:  npm run dist:localhub
 //
 // Signing: set CSC_LINK (path to the .pfx) and CSC_KEY_PASSWORD and electron-builder
 // signs the app and the installer. Without them the build is unsigned and the exe
@@ -21,8 +21,8 @@ if (process.env.CSC_LINK) {
   const cache = path.join(process.env.LOCALAPPDATA, 'electron-builder', 'Cache', 'winCodeSign');
   const rcedit = fs.readdirSync(cache).map(d => path.join(cache, d, 'rcedit-x64.exe')).find(f => fs.existsSync(f));
   if (!rcedit) throw new Error(`rcedit-x64.exe not found under ${cache}`);
-  const name = ['ProductName', 'FileDescription', 'CompanyName'].map(k => `--set-version-string ${k} "Local Hub"`).join(' ');
-  run(`"${rcedit}" "dist-electron/win-unpacked/Local Hub.exe" --set-icon dist-electron/.icon-ico/icon.ico ${name}`);
+  const name = ['ProductName', 'FileDescription', 'CompanyName'].map(k => `--set-version-string ${k} "Tandemind"`).join(' ');
+  run(`"${rcedit}" "dist-electron/win-unpacked/Tandemind.exe" --set-icon dist-electron/.icon-ico/icon.ico ${name}`);
   run(`${unsigned} --prepackaged dist-electron/win-unpacked`);
 }
 console.log('\nInstaller: desktop/dist-electron/');

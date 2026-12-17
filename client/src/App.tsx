@@ -1,4 +1,5 @@
 import { Suspense, lazy, useState, type ReactNode } from 'react'
+import { UpdateBanner } from '@/components/update-banner'
 import { LoadingModel } from '@/components/loading-model'
 import { BrowserRouter, Routes, Route, Navigate, NavLink, Link, useLocation, useNavigate } from 'react-router-dom'
 import { MutationCache, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
@@ -99,7 +100,7 @@ const analyticsItems = [
 // chevron (desktop) / submenu (mobile) reveals the pages behind it. Keyed by the
 // nav entry's `to` so both branches below stay one lookup, not two hardcoded
 // special cases.
-// Local Hub keeps five places and no submenus: screens within a place are tabs on the page.
+// Tandemind keeps five places and no submenus: screens within a place are tabs on the page.
 const navMenus: Record<
   string,
   { ariaKey: string; items: { to: string; labelKey: string }[]; isActive: (pathname: string) => boolean }
@@ -143,7 +144,7 @@ function Brand() {
   return (
     <Link to="/" className="flex items-center gap-2 transition-opacity hover:opacity-70">
       <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" className="size-7 rounded-lg" />
-      <span className="font-semibold tracking-tight text-sm">Local Hub</span>
+      <span className="font-semibold tracking-tight text-sm">Tandemind</span>
     </Link>
   )
 }
@@ -249,7 +250,7 @@ function Navbar() {
     staleTime: 30_000,
   })
   const showLocalCredentials = authStatus?.hasLocalPassword !== false
-  // Premium is not part of Local Hub: no upgrade entry in the account menu.
+  // Premium is not part of Tandemind: no upgrade entry in the account menu.
   const showUpgrade = false
 
   const noDrag = isDesktopApp ? ({ WebkitAppRegion: 'no-drag' } as React.CSSProperties) : undefined
@@ -489,6 +490,7 @@ function App() {
               <AppShell>
                 <Navbar />
                 <LoadingModel />
+                <UpdateBanner />
                 <PageContainer>
                   <PageBoundary>
                     <Suspense fallback={<RouteFallback />}>

@@ -300,7 +300,7 @@ register(new OpenAICompatProvider({
   baseUrl: 'https://openrouter.ai/api/v1',
   extraHeaders: {
     'HTTP-Referer': 'http://localhost:3001',
-    'X-Title': 'Local Hub',
+    'X-Title': 'Tandemind',
   },
   // #1403: OpenRouter reports the key's real credit balance and hard limit on
   // its key-info endpoint (outside /api/v1). limit/remaining are USD amounts

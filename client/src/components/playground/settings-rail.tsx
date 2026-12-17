@@ -70,7 +70,7 @@ export interface SettingsRailProps {
   modelValue: string
   modelOptions: ModelComboOption[]
   onSelectModel: (value: string) => void
-  /** Local Hub collaboration mode ('' = off); sent as x-hub-mode. */
+  /** Tandemind collaboration mode ('' = off); sent as x-hub-mode. */
   hubMode?: string
   /** How the chosen model on this PC runs (context, thinking); drawn right under Model. */
   localSettings?: React.ReactNode

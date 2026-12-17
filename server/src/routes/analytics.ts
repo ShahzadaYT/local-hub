@@ -888,7 +888,7 @@ interface StoredWrappedVideo {
 /** Wrapped is on only when a service URL is configured: without one it reports inactive and no card shows. */
 const wrappedState = () => { const a = wrappedAvailability(process.env, new Date()); return wrappedServiceBase() ? a : { ...a, active: false }; };
 
-/** The "Wrapped" video service gets your usage numbers: Local Hub never calls one unless WRAPPED_SERVICE_URL is set. */
+/** The "Wrapped" video service gets your usage numbers: Tandemind never calls one unless WRAPPED_SERVICE_URL is set. */
 function wrappedServiceBase(): string {
   const raw = (process.env.WRAPPED_SERVICE_URL ?? '').trim().replace(/\/+$/, '');
   return /^https?:\/\/[^\s/]+$/.test(raw) ? raw : '';

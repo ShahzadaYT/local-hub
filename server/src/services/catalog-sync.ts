@@ -75,7 +75,7 @@ const SETTING_LAST_SYNC_MS = 'catalog_last_sync_ms';
 const SETTING_LAST_ERROR = 'catalog_last_error';
 
 /**
- * Local Hub does not contact the FreeLLMAPI catalog or license service. Updates from a
+ * Tandemind does not contact the FreeLLMAPI catalog or license service. Updates from a
  * catalog server happen only when someone points CATALOG_BASE_URL at one (or sets
  * LOCALHUB_CATALOG=on to use the default host); otherwise nothing leaves this machine.
  */
@@ -115,7 +115,7 @@ function describeFetchError(err: unknown): string {
  * retries once through it.
  */
 export async function catalogFetch(input: string | URL, init?: RequestInit): Promise<Response> {
-  if (!catalogEnabled()) throw new Error('catalog service calls are switched off in Local Hub');
+  if (!catalogEnabled()) throw new Error('catalog service calls are switched off in Tandemind');
   try {
     return await fetch(input, init);
   } catch (err) {
@@ -1175,7 +1175,7 @@ function applyCatalogInner(db: Db, catalog: Catalog): NonNullable<SyncResult['co
  * added or removed, where the tier can change without the version changing.
  */
 export async function syncCatalog(force = false): Promise<SyncResult> {
-  if (!catalogEnabled()) return { ok: true, action: 'up_to_date', detail: 'Catalog updates are switched off in Local Hub.' };
+  if (!catalogEnabled()) return { ok: true, action: 'up_to_date', detail: 'Catalog updates are switched off in Tandemind.' };
   const db = getDb();
   const key = getSetting(SETTING_LICENSE_KEY);
   const applied = getSetting(SETTING_APPLIED_VERSION);
@@ -1409,7 +1409,7 @@ export function startCatalogSync(scheduler: Scheduler): void {
   }
   reapplyCachedCatalog();
   if (!catalogEnabled()) {
-    console.log('[catalog-sync] off: Local Hub does not contact a catalog server (set CATALOG_BASE_URL to use one)');
+    console.log('[catalog-sync] off: Tandemind does not contact a catalog server (set CATALOG_BASE_URL to use one)');
     return;
   }
   let failures = 0;

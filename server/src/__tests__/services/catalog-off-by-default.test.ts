@@ -5,7 +5,7 @@ import { initDb } from '../../db/index.js';
 import { catalogEnabled, catalogFetch, refreshLicenseStatus, startCatalogSync, stopCatalogSync, syncCatalog, validateLicenseKey } from '../../services/catalog-sync.js';
 import { mintDashboardToken } from '../helpers/auth.js';
 
-// Local Hub must not phone home: no catalog sync, no license check, no Wrapped upload,
+// Tandemind must not phone home: no catalog sync, no license check, no Wrapped upload,
 // unless someone points a setting at a server on purpose.
 
 let app: Express;

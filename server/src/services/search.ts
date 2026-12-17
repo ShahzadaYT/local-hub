@@ -969,7 +969,7 @@ export function searchAnalytics(range: SearchAnalyticsRange): SearchAnalytics {
 export { isSearchPlatform };
 
 /**
- * Local Hub ships with web search on: Parallel's anonymous Search MCP needs no
+ * Tandemind ships with web search on: Parallel's anonymous Search MCP needs no
  * key or account. Seeded once, so switching it off or deleting it sticks.
  */
 export function ensureBuiltInSearch(): void {

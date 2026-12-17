@@ -47,7 +47,7 @@ function turnModel(m: ChatMessage): string {
 
 /** A readable Markdown transcript; each assistant turn names the model that wrote it. */
 export function conversationToMarkdown(c: Pick<Conversation, 'title' | 'messages' | 'createdAt' | 'systemPrompt'>): string {
-  const out = [`# ${c.title || 'Conversation'}`, '', `_Exported from Local Hub. Started ${new Date(c.createdAt).toLocaleString()}._`, '']
+  const out = [`# ${c.title || 'Conversation'}`, '', `_Exported from Tandemind. Started ${new Date(c.createdAt).toLocaleString()}._`, '']
   if (c.systemPrompt) out.push('> **System prompt:** ' + c.systemPrompt.replace(/\n/g, '\n> '), '')
   for (const m of c.messages) {
     if (m.role === 'user') out.push('## You', '', m.content, '')

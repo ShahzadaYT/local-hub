@@ -12,7 +12,7 @@ import { noteSwitch } from './hub-route.js';
 import { routePref, type RoutePref } from './route-pref.js';
 import { clearCooldownsForKey } from './ratelimit.js';
 
-// Local Hub built-in engine: run a GGUF model with llama.cpp's llama-server as a
+// Tandemind built-in engine: run a GGUF model with llama.cpp's llama-server as a
 // child process, register it as the local lane, stop it again. One model at a
 // time (one GPU). The GPU check refuses instead of crashing the driver.
 
@@ -776,7 +776,7 @@ function engineKey(): string {
 }
 
 export interface LoadRequest {
-  /** loaded with settings Local Hub picked, not the person */
+  /** loaded with settings Tandemind picked, not the person */
   auto?: boolean; path: string; context?: number; allowPartial?: boolean; cpu?: boolean; retried?: boolean; settings?: RunSettings }
 
 /**

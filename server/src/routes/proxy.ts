@@ -2024,7 +2024,7 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
   const auth = requireInferenceAuth(req, res);
   if (!auth) return;
 
-  // Local Hub: a request naming a local model on disk starts (or swaps to) it first.
+  // Tandemind: a request naming a local model on disk starts (or swaps to) it first.
   try {
     const routed = await useLocalModel(getDb(), res, req.body?.model);
     if (routed !== undefined) req.body.model = routed;
@@ -2033,7 +2033,7 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
     res.status(status).json({ error: { message: (err as Error).message, type: 'local_model_unavailable' } });
     return;
   }
-  // Local Hub modes (private, draft-review); a no-op without x-hub-mode / hub_mode.
+  // Tandemind modes (private, draft-review); a no-op without x-hub-mode / hub_mode.
   if (await handleHubMode(req, res, auth)) return;
 
   // Validate request
@@ -2938,7 +2938,7 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
         };
 
         try {
-          // Local Hub, Automatic: if the model on this PC is too slow to start (a busy GPU), a cloud model takes over.
+          // Tandemind, Automatic: if the model on this PC is too slow to start (a busy GPU), a cloud model takes over.
           const slowAbort = new AbortController();
           const upstream = route.provider.streamChatCompletion(
             route.apiKey, outboundMessages, route.modelId,

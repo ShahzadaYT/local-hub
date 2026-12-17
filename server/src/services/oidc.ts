@@ -183,7 +183,7 @@ export function getOidcConfig(): OidcConfig | null {
   const requestedAutoProvision = parseBoolEnv(process.env.OIDC_AUTO_PROVISION)
     ?? declarativeOidc?.autoProvision;
 
-  // Fail closed: every Local Hub dashboard user has full admin access to all
+  // Fail closed: every Tandemind dashboard user has full admin access to all
   // provider keys. Refuse open-world JIT admin provisioning unless the operator
   // set an allowlist OR explicitly acknowledged IdP-side gating with allowAnyUser.
   let autoProvision: boolean;
@@ -431,7 +431,7 @@ function resolveUserForOidcLogin(
 
   // 4. Provision a new passwordless account when allowed.
   if (!cfg.autoProvision) {
-    throw new OidcFlowError('no_account', 'No matching Local Hub account exists and OIDC auto-provisioning is disabled.');
+    throw new OidcFlowError('no_account', 'No matching Tandemind account exists and OIDC auto-provisioning is disabled.');
   }
   if (email && cfg.requireVerifiedEmail && !emailVerified) {
     throw new OidcFlowError('unverified_email', 'Email must be verified by the identity provider to provision an account.');

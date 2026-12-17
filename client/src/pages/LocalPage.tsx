@@ -15,7 +15,7 @@ import { HUB_MODES } from '@/lib/hub-modes'
 import { ANSWER_MODES, currentAnswerMode, type AnswerMode } from '@/lib/answer-modes'
 import { ModelBrowserPanel } from './SetupPage'
 
-// Local Hub home: the built-in engine (load a GGUF from disk), how it works with
+// Tandemind home: the built-in engine (load a GGUF from disk), how it works with
 // the cloud providers, and an optional external backend. English literals on
 // purpose: this page is the fork's own, outside the upstream 60-locale set.
 
@@ -453,7 +453,7 @@ export function EngineAndSwitch() {
         </>
       )}
 
-      <Section title="How answers are made" hint="Applies to every app that calls Local Hub: Claude Code, Codex, OpenCode, the Chat page and others.">
+      <Section title="How answers are made" hint="Applies to every app that calls Tandemind: Claude Code, Codex, OpenCode, the Chat page and others.">
         {(() => {
           const shown = answer.isPending ? answer.variables : currentAnswerMode(review?.routePref, review?.defaultMode)
           return (

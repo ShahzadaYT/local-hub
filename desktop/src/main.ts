@@ -22,7 +22,7 @@ const DEFAULT_PORT = 31416; // upstream FreeLLMAPI uses 31415; keep both able to
 // Lean posture: one instance, menu-bar only. GPU stays ON — vibrancy
 // (the popover/dashboard glass) needs GPU compositing; with hardware
 // acceleration disabled, transparent windows render an opaque white.
-app.setName('Local Hub');
+app.setName('Tandemind');
 // Windows files notifications under this id; it must match appId in electron-builder.yml.
 if (process.platform === 'win32') app.setAppUserModelId('com.localhub.desktop');
 // LOCALHUB_USER_DATA runs the app against another data folder, e.g. to try it as a new user.
@@ -206,7 +206,7 @@ if (!app.requestSingleInstanceLock()) {
         defaultId: 1,
         cancelId: 1,
         title: 'Allow LAN access',
-        message: 'Expose Local Hub to your local network?',
+        message: 'Expose Tandemind to your local network?',
         detail:
           'The server will bind to 0.0.0.0 so other devices (Tailscale, VMs, ' +
           'phones on your Wi-Fi) can reach it at http://<this-machine-ip>:' +
@@ -245,15 +245,15 @@ if (!app.requestSingleInstanceLock()) {
 
     const choice = dialog.showMessageBoxSync({
       type: 'info',
-      title: 'Local Hub has no menu-bar icon',
-      message: 'macOS is not showing the Local Hub menu-bar icon.',
+      title: 'Tandemind has no menu-bar icon',
+      message: 'macOS is not showing the Tandemind menu-bar icon.',
       detail:
         'The app and its API are running normally, but the icon everything else ' +
         'hangs off is not being drawn, so there is nothing to click.\n\n' +
-        'To bring it back: System Settings > Menu Bar, find Local Hub and set it ' +
+        'To bring it back: System Settings > Menu Bar, find Tandemind and set it ' +
         'to Allow. On a Mac with a notch, quitting a few other menu-bar apps can ' +
         'also free up the room it needs.\n\n' +
-        'Until then, relaunching Local Hub from Finder opens the dashboard.',
+        'Until then, relaunching Tandemind from Finder opens the dashboard.',
       buttons: ['Open Dashboard', 'Continue in Background'],
       defaultId: 0,
       cancelId: 1,
@@ -335,7 +335,7 @@ if (!app.requestSingleInstanceLock()) {
       onApprovalNeeded((run) => {
         if (!Notification.isSupported()) return;
         const note = new Notification({
-          title: 'Local Hub needs your OK',
+          title: 'Tandemind needs your OK',
           body: `A scheduled task is waiting for your approval: ${run.task.slice(0, 140)}`,
         });
         approvalNotes.add(note);
@@ -364,7 +364,7 @@ if (!app.requestSingleInstanceLock()) {
       } catch (err) {
         console.warn('[desktop] could not create the tray icon:', err);
       }
-      console.log(`[desktop] Local Hub running on http://${host}:${port}${cfg.lanAccess ? ' (LAN access enabled)' : ''}`);
+      console.log(`[desktop] Tandemind running on http://${host}:${port}${cfg.lanAccess ? ' (LAN access enabled)' : ''}`);
       // A tray that macOS refuses to draw still constructs cleanly, so the only
       // way to notice is to look at where the item landed (#807).
       if (tray && process.platform === 'darwin') {
@@ -423,7 +423,7 @@ if (!app.requestSingleInstanceLock()) {
       }
     } catch (err: any) {
       dialog.showErrorBox(
-        'Local Hub failed to start',
+        'Tandemind failed to start',
         err?.message ?? String(err),
       );
       app.quit();

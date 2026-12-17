@@ -8,7 +8,7 @@ import { apiFetch } from '@/lib/api'
 
 interface ScanResult { found: { name: string; sizeMiB: number }[] }
 
-/** "I already have models": point at a folder, see what is in it, and Local Hub uses them where they are. */
+/** "I already have models": point at a folder, see what is in it, and Tandemind uses them where they are. */
 export function ScanModels() {
   const qc = useQueryClient()
   const [folder, setFolder] = useState('')
@@ -30,7 +30,7 @@ export function ScanModels() {
       </form>
       <div aria-live="polite">
         {scan.isError && <p role="alert" className="mt-2 text-xs text-destructive">{scan.error.message}</p>}
-        {r && r.found.length === 0 && <p className="mt-2 text-xs text-muted-foreground">No chat models found in that folder. Local Hub runs .gguf files; image, video and audio models are skipped.</p>}
+        {r && r.found.length === 0 && <p className="mt-2 text-xs text-muted-foreground">No chat models found in that folder. Tandemind runs .gguf files; image, video and audio models are skipped.</p>}
         {r && r.found.length > 0 && (
           <div className="mt-2 text-xs">
             <p className="font-medium">Found {r.found.length === 1 ? '1 model' : `${r.found.length} models`}. They are ready under Models &gt; On this PC.</p>

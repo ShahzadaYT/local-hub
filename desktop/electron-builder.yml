@@ -1,8 +1,8 @@
-# Local Hub: a fork of FreeLLMAPI (MIT, © Tash Ahmed). Its own app id, name, data folder
+# Tandemind: a fork of FreeLLMAPI (MIT, © Tash Ahmed). Its own app id, name, data folder
 # and port keep it apart from an installed FreeLLMAPI.
 appId: com.localhub.desktop
-productName: Local Hub
-copyright: Copyright © 2026 Local Hub contributors. Based on FreeLLMAPI, Copyright © 2026 Tash Ahmed (MIT)
+productName: Tandemind
+copyright: Copyright © 2026 Tandemind contributors. Based on FreeLLMAPI, Copyright © 2026 Tash Ahmed (MIT)
 directories:
   output: dist-electron
 files:
@@ -17,7 +17,7 @@ files:
 # could tell an installed app that a newer one exists. Uploading stays OFF
 # (--publish never in the scripts and the workflow); the release workflow
 # attaches the files itself. See #703.
-# No publish feed: Local Hub does not self-update (update-support.ts), so it
+# No publish feed: Tandemind does not self-update (update-support.ts), so it
 # can never be replaced by an upstream FreeLLMAPI release.
 asar: true
 # Linux chrome-sandbox must be mode 4755 (setuid) in the .deb; otherwise

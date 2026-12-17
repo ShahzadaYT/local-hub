@@ -10,7 +10,7 @@ import type { CompletionOptions } from '../providers/base.js';
 import { customEndpointSecrets, NO_KEY } from './custom-endpoint.js';
 import { describeSteps, setRouteHeader, tagOrdinaryRoute } from './hub-route.js';
 
-// Local Hub step 2: per-request collaboration modes on /v1/chat/completions.
+// Tandemind step 2: per-request collaboration modes on /v1/chat/completions.
 // Selected by header `x-hub-mode` or body field `hub_mode`:
 //   private       local backend only. Never falls back to a cloud provider.
 //   draft-review  local drafts, a cloud model critiques, local revises.

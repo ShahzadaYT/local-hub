@@ -1,4 +1,6 @@
-# Local Hub
+# Tandemind
+
+*Your PC and the cloud, thinking together. (Formerly Local Hub.)*
 
 A free desktop app for running AI on your own PC, with free cloud models as backup and an agent that asks before it does anything.
 
@@ -9,7 +11,7 @@ A free desktop app for running AI on your own PC, with free cloud models as back
 
 ## Install (Windows 10 or 11)
 
-1. Download `Local-Hub-Setup-*.exe` from [Releases](../../releases/latest).
+1. Download `Tandemind-Setup-*.exe` from [Releases](../../releases/latest).
 2. Run it. Windows may show "Windows protected your PC" because the installer is not signed yet: click **More info**, then **Run anyway**.
 3. Open **Chat** and click **Use free cloud models**, or open **Models** to run one on your PC.
 
@@ -45,4 +47,4 @@ cd desktop && npm run dist:localhub   # Windows installer
 
 ## Credits
 
-Local Hub is built on [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) by Tash Ahmed (MIT), and runs models with [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). See [LICENSE](LICENSE).
+Tandemind is built on [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) by Tash Ahmed (MIT), and runs models with [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). See [LICENSE](LICENSE).

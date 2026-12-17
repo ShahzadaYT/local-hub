@@ -330,7 +330,7 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
   const [selectedModel, setSelectedModel] = useState<string>(
     () => localStorage.getItem('playground.model') ?? 'auto',
   )
-  // Local Hub collaboration mode; '' = the server default (Home page). Persisted, sent as x-hub-mode.
+  // Tandemind collaboration mode; '' = the server default (Home page). Persisted, sent as x-hub-mode.
   const [hubMode, setHubMode] = useState<string>(readHubMode)
   const updateHubMode = (id: string) => { setHubMode(id); writeHubMode(id) }
   // Files staged for the NEXT message: images already downscaled to a data URI,
@@ -494,7 +494,7 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
       platforms: [] as string[],
     }))
 
-  // Local Hub: GGUF models on disk. Picking one that is not running loads it on send.
+  // Tandemind: GGUF models on disk. Picking one that is not running loads it on send.
   const { data: diskModels = [] } = useQuery<{ id: string; name: string; sizeMiB: number }[]>({
     queryKey: ['engine-disk-models'],
     queryFn: () => apiFetch<{ models: { id: string; name: string; sizeMiB: number }[] }>('/api/engine').then(r => r.models),

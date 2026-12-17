@@ -9,7 +9,7 @@ import { customEndpointSecrets, NO_KEY } from './custom-endpoint.js';
 import { pickReviewModel, reviewCandidates } from './hub-modes.js';
 import { routePref, storeRoutePref, type RoutePref } from './route-pref.js';
 
-// Local lane (Local Hub step 1): register a local OpenAI-compatible backend
+// Local lane (Tandemind step 1): register a local OpenAI-compatible backend
 // (Unsloth, llama.cpp, vLLM) as a custom endpoint and put its models FIRST in
 // the fallback chain, so local answers and the cloud providers only follow.
 // Everything else (key storage, discovery, routing) is the existing custom

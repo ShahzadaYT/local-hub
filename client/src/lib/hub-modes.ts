@@ -1,4 +1,4 @@
-// Collaboration modes of the Local Hub (server: services/hub-modes.ts).
+// Collaboration modes of the Tandemind (server: services/hub-modes.ts).
 // `id` is sent as the x-hub-mode header.
 
 export interface HubModeInfo {

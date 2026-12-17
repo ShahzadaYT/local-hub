@@ -29,7 +29,7 @@ export function openDashboard(port: number, token: string, page = ''): void {
     height: 800,
     minWidth: 720,
     minHeight: 480,
-    title: 'Local Hub',
+    title: 'Tandemind',
     ...platformChrome(process.platform),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

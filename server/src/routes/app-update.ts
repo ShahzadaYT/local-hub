@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { checkForUpdate, installUpdate } from '../services/app-update.js';
 
-// /api/app-update: check for, and install, a newer Local Hub. Behind the dashboard session.
+// /api/app-update: check for, and install, a newer Tandemind. Behind the dashboard session.
 export const appUpdateRouter = Router();
 const fail = (e: unknown) => ({ error: { message: e instanceof Error ? e.message : String(e) } });
 

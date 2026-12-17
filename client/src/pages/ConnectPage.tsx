@@ -6,7 +6,7 @@ import { ClientProfilesSection } from '@/components/keys/client-profiles-section
 import { copyText } from '@/lib/clipboard'
 import { toast } from '@/lib/toast'
 
-// Local Hub as the server other apps talk to (what FreeLLMAPI used to be for).
+// Tandemind as the server other apps talk to (what FreeLLMAPI used to be for).
 const origin = import.meta.env.DEV
   ? `http://${window.location.hostname}:${__SERVER_PORT__}`
   : window.location.origin
@@ -45,7 +45,7 @@ export default function ConnectPage() {
     <div>
       <PageHeader
         title="Connect apps"
-        description="Use Local Hub's models in your other apps. One address, one key. Keep Local Hub open while they run."
+        description="Use Tandemind's models in your other apps. One address, one key. Keep Tandemind open while they run."
       />
       <div className="space-y-8">
         <UnifiedKeySection />
