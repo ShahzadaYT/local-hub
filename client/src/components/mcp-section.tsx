@@ -33,6 +33,16 @@ export function McpSection({ origin }: { origin: string }) {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['enable-mcp'] }),
   })
   const on = toggle.isPending ? toggle.variables : data?.enabled === true
+  const apps = useQuery<{ id: string; name: string; found: boolean; connected: boolean }[]>({ queryKey: ['mcp-apps'], queryFn: () => apiFetch('/api/mcp-apps') })
+  const connect = useMutation({
+    mutationFn: (v: { id: string; connected: boolean; name: string }) => apiFetch(`/api/mcp-apps/${v.id}`, { method: 'POST', body: JSON.stringify({ connected: v.connected }) }),
+    onSuccess: (_r, v) => {
+      toast.success(v.connected ? `Connected. Restart ${v.name} once and it is ready.` : `Disconnected from ${v.name}.`)
+      void qc.invalidateQueries({ queryKey: ['mcp-apps'] })
+      void qc.invalidateQueries({ queryKey: ['enable-mcp'] })
+    },
+  })
+  const list = Array.isArray(apps.data) ? apps.data : []
   const shown = mcpGuides(origin, 'YOUR_KEY')
   const copy = async (i: number, name: string) => {
     if (!keyData?.apiKey || !(await copyText(mcpGuides(origin, keyData.apiKey)[i]!.text))) return void toast.error('Could not copy it')
@@ -48,8 +58,32 @@ export function McpSection({ origin }: { origin: string }) {
         </span>
         <Switch aria-label="Turn on MCP" checked={on} disabled={!data || toggle.isPending} onCheckedChange={v => toggle.mutate(v)} />
       </label>
+      {list.length > 0 && (
+        <ul className="mt-4 divide-y rounded-2xl border" aria-label="Apps">
+          {list.map(a => (
+            <li key={a.id} className="flex items-center justify-between gap-3 px-4 py-3">
+              <span className="min-w-0">
+                <span className="block text-sm font-medium">{a.name}</span>
+                <span className={`block text-xs ${a.connected ? 'text-primary' : 'text-muted-foreground'}`}>
+                  {a.connected ? 'Connected. If you just did this, restart the app once.' : a.found ? 'Found on this PC' : 'Not found on this PC'}
+                </span>
+              </span>
+              <Button
+                size="sm" variant={a.connected ? 'ghost' : 'default'} className="min-w-28"
+                disabled={(!a.found && !a.connected) || connect.isPending}
+                aria-label={`${a.connected ? 'Disconnect' : 'Connect'} ${a.name}`}
+                onClick={() => connect.mutate({ id: a.id, name: a.name, connected: !a.connected })}
+              >
+                {a.connected ? 'Disconnect' : 'Connect'}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
       {on && (
-        <div className="mt-5 space-y-5">
+        <details className="mt-4">
+        <summary className="w-fit cursor-pointer rounded-md py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Set it up by hand instead</summary>
+        <div className="mt-4 space-y-5">
           {shown.map((g, i) => (
             <div key={g.name}>
               <div className="mb-1.5 flex items-end justify-between gap-3">
@@ -64,6 +98,7 @@ export function McpSection({ origin }: { origin: string }) {
           ))}
           <p className="text-xs text-muted-foreground">Copy puts your real key in. Treat what you paste like a password. Keep Tandemind open while you use it.</p>
         </div>
+        </details>
       )}
     </section>
   )
