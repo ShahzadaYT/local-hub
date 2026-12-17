@@ -1,3 +1,4 @@
+import { RouteLine, readRoute, type RouteInfo } from '@/components/route-line'
 import { ChatStart } from '@/components/playground/start-panel'
 import { useState, useRef, useEffect, useMemo, useCallback, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -323,6 +324,8 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
     localStorage.setItem('playground.webSearch', enabled ? '1' : '0')
   }
   const [input, setInput] = useState('')
+  // Where the reply in flight was routed, from X-Hub-Route.
+  const routeRef = useRef<RouteInfo | undefined>(undefined)
   const [loading, setLoading] = useState(false)
   const [selectedModel, setSelectedModel] = useState<string>(
     () => localStorage.getItem('playground.model') ?? 'auto',
@@ -853,6 +856,7 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
             model: via?.model,
             latency: Date.now() - start,
             fallbackAttempts: fallbackAttempts ? parseInt(fallbackAttempts) : undefined,
+          route: routeRef.current,
             ...(webSearchMeta ? { webSearch: webSearchMeta } : {}),
           },
         })
@@ -1036,6 +1040,7 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
       })
 
       const latency = Date.now() - start
+      routeRef.current = readRoute(res.headers)
       const routedVia = res.headers.get('X-Routed-Via')
       const fallbackAttempts = res.headers.get('X-Fallback-Attempts')
 
@@ -1101,6 +1106,7 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
           model: via?.model,
           latency,
           fallbackAttempts: fallbackAttempts ? parseInt(fallbackAttempts) : undefined,
+          route: routeRef.current,
           fusionPanel: fusion?.panel,
           fusionJudge: fusion?.judge,
           ...(webSearchMeta ? { webSearch: webSearchMeta } : {}),
@@ -1340,6 +1346,7 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
                           ) : (
                             <div className="whitespace-pre-wrap">{msg.content}</div>
                           )}
+                          {msg.meta?.route && !msg.streaming && <RouteLine route={msg.meta.route} />}
                           {msg.meta && (
                             <div className="flex items-center gap-2 mt-2 flex-wrap text-[11px] opacity-70 tabular-nums">
                               {(fusionPanel || msg.meta.fusionStreaming) ? (

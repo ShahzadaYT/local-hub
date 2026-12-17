@@ -23,6 +23,8 @@ export interface AgentStep {
   args?: Record<string, unknown>
   needsApproval?: boolean
   status?: 'pending' | 'approved' | 'denied' | 'done' | 'failed'
+  /** where this step's model call was routed: your PC or a cloud model */
+  route?: import('@/components/route-line').RouteInfo
   /** run_command: approving it runs it so it can only change files in the working folder */
   protected?: boolean
   result?: string

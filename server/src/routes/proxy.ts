@@ -1,3 +1,5 @@
+import { firstWordWithin, noteSwitch, FIRST_WORD_MS } from '../services/hub-route.js';
+import { mayLeaveSlowLocal } from '../services/hub-modes.js';
 import { listSpecialists, serveSpecialist } from '../services/specialist-text.js';
 import crypto from 'crypto';
 import { Router } from 'express';
@@ -2936,11 +2938,16 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
         };
 
         try {
-          const gen = route.provider.streamChatCompletion(
+          // Local Hub, Automatic: if the model on this PC is too slow to start (a busy GPU), a cloud model takes over.
+          const slowAbort = new AbortController();
+          const upstream = route.provider.streamChatCompletion(
             route.apiKey, outboundMessages, route.modelId,
-            { temperature, max_tokens, top_p, stop, tools, tool_choice, parallel_tool_calls, stream_options: parsed.data.stream_options, ...samplingParams, ...(route.platform === 'kado' ? kadoOptions : {}), contextBudget, signal: AbortSignal.any([clientAbort.signal, hedgeAbort.signal]) },
+            { temperature, max_tokens, top_p, stop, tools, tool_choice, parallel_tool_calls, stream_options: parsed.data.stream_options, ...samplingParams, ...(route.platform === 'kado' ? kadoOptions : {}), contextBudget, signal: AbortSignal.any([clientAbort.signal, hedgeAbort.signal, slowAbort.signal]) },
             quotaContextForRoute(route, 'chat/completions'),
           );
+          const gen = route.platform === 'custom' && mayLeaveSlowLocal(getDb(), clientModel, route.modelId)
+            ? firstWordWithin(upstream, FIRST_WORD_MS, () => { slowAbort.abort(); noteSwitch(res, 'pc-slow'); })
+            : upstream;
 
           for await (const chunk of gen) {
             if (clientGone) break; // client hung up: stop pulling; reader.cancel() aborts upstream

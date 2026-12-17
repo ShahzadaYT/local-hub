@@ -8,6 +8,7 @@ import { prependSystemPrompt, type ResolvedAuth } from '../lib/system-prompt.js'
 import { resolveProvider } from '../providers/index.js';
 import type { CompletionOptions } from '../providers/base.js';
 import { customEndpointSecrets, NO_KEY } from './custom-endpoint.js';
+import { describeSteps, setRouteHeader, tagOrdinaryRoute } from './hub-route.js';
 
 // Local Hub step 2: per-request collaboration modes on /v1/chat/completions.
 // Selected by header `x-hub-mode` or body field `hub_mode`:
@@ -68,6 +69,13 @@ export function pickLocalTarget(db: Db, preferred?: string): LocalTarget | null 
   if (!row?.base_url) return null;
   const secret = customEndpointSecrets(db, row.base_url).find(s => s.secret)?.secret ?? NO_KEY;
   return { baseUrl: row.base_url, modelId: row.model_id, secret };
+}
+
+/** Plain Automatic, a model on this PC, and somewhere else to go: only then may a slow start hand the request to the cloud. */
+export function mayLeaveSlowLocal(db: Db, requested: string | undefined, modelId: string): boolean {
+  if (requested && !/^(auto|claude)/i.test(requested)) return false; // a model picked by name is waited for
+  if ((getSetting('hub_route_pref') || 'local-first') !== 'local-first') return false;
+  return chainRows(db).some(r => isLocalRow(r) && r.model_id === modelId) && reviewCandidates(db).length > 0;
 }
 
 /** Platforms never auto-picked as reviewer: AI Horde runs prompts on volunteers' machines. */
@@ -350,7 +358,8 @@ export async function handleHubMode(req: Request, res: Response, auth: ResolvedA
     res.status(e.status).json({ error: { message: e.message, type: e.type } });
     return true;
   }
-  if (!mode) return false;
+  const localIds = () => new Set(chainRows(getDb()).filter(isLocalRow).map(r => r.model_id));
+  if (!mode) { tagOrdinaryRoute(res, id => localIds().has(id)); return false; }
 
   try {
     const body = req.body ?? {};
@@ -360,7 +369,11 @@ export async function handleHubMode(req: Request, res: Response, auth: ResolvedA
     const db = getDb();
     const target = pickLocalTarget(db, typeof body.model === 'string' ? body.model : undefined);
     // A default mode with no local model running: route as usual instead of failing every request.
-    if (!target && !isExplicit(req)) return false;
+    if (!target && !isExplicit(req)) {
+      // Routed as usual, so a check the person asked for will not happen: say so under the answer.
+      tagOrdinaryRoute(res, id => localIds().has(id), mode === 'draft-review' || mode === 'cloud-review' ? 'no-local-check' : undefined);
+      return false;
+    }
     if (!target && mode !== 'cloud') throw new HubError('no local backend connected (POST /api/local/connect first)', 503, 'hub_private_unavailable');
 
     const options = requestOptions(body);
@@ -378,10 +391,17 @@ export async function handleHubMode(req: Request, res: Response, auth: ResolvedA
     // Local servers do not all know OpenAI's `developer` role.
     const sent = (body.messages as any[]).map(m => (m?.role === 'developer' ? { ...m, role: 'system' } : m));
     const messages = prependSystemPrompt(sent as ChatMessage[], auth.systemPrompt);
+    const cloudModels: string[] = [];
+    const cloudDep = cloud;
     const out = await runHubMode(mode, messages, {
       local: target ? localDeps(target, options) : async () => { throw new HubError('no local backend connected', 503, 'hub_private_unavailable'); },
-      cloud,
+      cloud: async (m, o) => {
+        const r = await cloudDep(m, o);
+        if (r) cloudModels.push(r.response.model ?? '');
+        return r;
+      },
     });
+    setRouteHeader(res, describeSteps(out.steps, target?.modelId ?? '', cloudModels));
 
     const tools = out.response.choices?.[0]?.message?.tool_calls?.map(c => c.function.name).join(',');
     console.log(`[hub] ${mode}: ${out.steps.join('>')}${tools ? ` tools=${tools}` : ''}`);

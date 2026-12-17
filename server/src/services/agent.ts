@@ -10,6 +10,7 @@ import { projectPrompt } from './projects.js';
 import { applyEdit, searchFiles, undoRun as undoFiles, writeTracked } from './agent-files.js';
 import { loadRun, saveRun } from './agent-store.js';
 import { canProtect, protect } from './agent-sandbox.js';
+import type { RouteInfo } from './hub-route.js';
 import { resolveSkills, skillDir, skillsPrompt, type SkillDoc } from './skills.js';
 
 // Built-in agent: a loop that asks the hub's own /v1/chat/completions what to
@@ -43,6 +44,8 @@ export interface AgentStep {
   text?: string;
   /** model that answered, as routed by the hub */
   model?: string;
+  /** where this step's model call was routed: your PC or a cloud model */
+  route?: RouteInfo;
   tool?: string;
   args?: Record<string, unknown>;
   needsApproval?: boolean;
@@ -89,7 +92,7 @@ export interface AgentRun {
 export type CloudHelp = 'ask' | 'auto' | 'off';
 
 export interface ToolCall { name: string; args: Record<string, unknown>; id?: string }
-export interface ChatReply { content: string | null; toolCalls: ToolCall[]; model?: string }
+export interface ChatReply { content: string | null; toolCalls: ToolCall[]; model?: string; route?: RouteInfo }
 export interface ChatMessage { role: 'system' | 'user' | 'assistant' | 'tool'; content: string | null; tool_calls?: unknown[]; tool_call_id?: string }
 export type ChatFn = (
   messages: ChatMessage[],
@@ -610,7 +613,7 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
           continue;
         }
         messages.push({ role: 'assistant', content: reply.content ?? '' });
-        addStep(run, { kind: 'final', text: reply.content ?? '', model: reply.model });
+        addStep(run, { kind: 'final', text: reply.content ?? '', model: reply.model, ...(reply.route ? { route: reply.route } : {}) });
         run.status = 'done';
         return;
       }
@@ -728,6 +731,8 @@ export function hubChat(baseUrl: string, apiKey: string): ChatFn {
       return tc?.function?.name ? [{ name: String(tc.function.name), args, id: tc.id }] : [];
     });
     const routed = res.headers.get('x-routed-via');
-    return { content: typeof msg.content === 'string' ? msg.content : null, toolCalls, model: json?.model ?? routed ?? undefined };
+    let route: RouteInfo | undefined;
+    try { const raw = res.headers.get('x-hub-route'); if (raw) route = JSON.parse(decodeURIComponent(raw)); } catch { /* no label then */ }
+    return { content: typeof msg.content === 'string' ? msg.content : null, toolCalls, model: json?.model ?? routed ?? undefined, ...(route ? { route } : {}) };
   };
 }

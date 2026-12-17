@@ -10,6 +10,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Markdown } from '@/components/markdown'
 import { ChooseFolderButton } from '@/components/choose-folder-button'
 import { GetAModel } from '@/components/playground/start-panel'
+import { RouteLine } from '@/components/route-line'
 import { toast } from '@/lib/toast'
 import { shortModel } from '@/lib/history'
 import { listSkills } from '@/lib/skills'
@@ -157,8 +158,9 @@ function StepRow({ step }: { step: AgentStep }) {
       <div className="text-sm leading-relaxed break-words"><Markdown>{step.text ?? ''}</Markdown></div>
       <div className="mt-1 flex items-center gap-2">
         {step.text && <CopyButton text={step.text} />}
-        {step.model && <span className="font-mono text-[11px] text-muted-foreground" title={step.model}>{shortModel(step.model)}</span>}
+        {step.model && !step.route && <span className="font-mono text-[11px] text-muted-foreground" title={step.model}>{shortModel(step.model)}</span>}
       </div>
+      {step.route && <RouteLine route={step.route} />}
     </li>
   )
 }

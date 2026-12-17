@@ -54,6 +54,7 @@ export interface ChatMessage {
     model?: string
     latency?: number
     fallbackAttempts?: number
+    route?: import('@/components/route-line').RouteInfo
     // Fusion responses: the panel models (with their answers, for the
     // collapsible trace) and the judge that synthesized them (null when not
     // synthesized — single survivor / best_of). `fusionStreaming` is true while

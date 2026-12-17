@@ -48,6 +48,11 @@ const metaSchema = z.object({
   model: z.string().optional(),
   latency: z.number().optional(),
   fallbackAttempts: z.number().optional(),
+  // Where the answer was routed (your PC, cloud, who checked it), shown under it.
+  route: z.object({
+    hops: z.array(z.object({ where: z.enum(['pc', 'cloud']), model: z.string().max(300), did: z.enum(['answered', 'checked', 'fixed']) })).max(10),
+    note: z.enum(['no-local-check', 'no-cloud-check', 'pc-busy', 'pc-loading', 'pc-slow']).optional(),
+  }).optional(),
   fusionPanel: z.array(z.object({
     platform: z.string(),
     model: z.string(),

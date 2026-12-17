@@ -8,6 +8,7 @@ import type { Db } from '../db/types.js';
 import { getSetting, setSetting } from '../db/index.js';
 import { connectLocalBackend, LocalLaneError } from './local-lane.js';
 import { hubDataDir, installedEngine } from './engine-install.js';
+import { noteSwitch } from './hub-route.js';
 import { routePref, type RoutePref } from './route-pref.js';
 import { clearCooldownsForKey } from './ratelimit.js';
 
@@ -476,6 +477,8 @@ let inflight = 0;
 let pausedByUser = false;
 let warmFailedAt = 0;
 export const WARM_WAIT_MS = 45_000;
+/** Automatic, with cloud models available: how long a request waits for a loading model before the cloud answers instead. */
+export const AUTO_WAIT_MS = 4_000;
 export const DRAIN_MS = 60_000;
 async function drain(waitMs: number): Promise<void> {
   const until = Date.now() + waitMs;
@@ -622,7 +625,7 @@ export async function useLocalModel(db: Db, res: { once(event: 'close', fn: () =
   const local = id !== undefined && await ensureLoaded(db, id, undefined, undefined, purpose);
   const pref = routePref();
   if (!local) {
-    if (auto) await warmLocal(db, pref, purpose);
+    if (auto) await warmLocal(db, pref, purpose, res);
     else if (pref === 'local-only') throw new LocalLaneError('Local only is on, so cloud models are off. Change it on the Home page to use them.', 400);
     if (pref === 'local-only' && state.status !== 'ready') throw new LocalLaneError('Local only is on, but no local model is running. Load one under Models.', 503);
   }
@@ -641,15 +644,23 @@ export async function useLocalModel(db: Db, res: { once(event: 'close', fn: () =
 }
 
 /** A request that names no model: bring the last model back when the engine is idle (not when you unloaded it yourself). */
-async function warmLocal(db: Db, pref: RoutePref, purpose: 'chat' | 'agent'): Promise<void> {
+async function warmLocal(db: Db, pref: RoutePref, purpose: 'chat' | 'agent', res: object): Promise<void> {
   // Cloud first leaves the GPU alone, unless the local model is the checker of the cloud's answer.
   if ((pref === 'cloud-first' && getSetting('hub_default_mode') !== 'cloud-review') || pausedByUser || (state.status === 'ready' && purpose !== 'agent')) return;
   const id = getSetting('hub_last_model');
   if (!id) return;
-  if (state.status === 'error' && pref !== 'local-only' && Date.now() - warmFailedAt < 60_000) return; // do not retry a failing load on every request
+  if (state.status === 'error' && pref !== 'local-only' && Date.now() - warmFailedAt < 60_000) { noteSwitch(res, 'pc-busy'); return; } // do not retry a failing load on every request
+  // Plain Automatic can answer from the cloud while the model loads. A request that asked for a mode waits as before.
+  const req = (res as { req?: { headers?: Record<string, unknown> } }).req;
+  let wait = pref === 'local-only' ? 300_000 : WARM_WAIT_MS;
+  if (pref === 'local-first' && !req?.headers?.['x-hub-mode'] && !getSetting('hub_default_mode')) {
+    const { reviewCandidates } = await import('./hub-modes.js');
+    if (reviewCandidates(db).length > 0) wait = AUTO_WAIT_MS;
+  }
   try {
-    await ensureLoaded(db, id, undefined, pref === 'local-only' ? 300_000 : WARM_WAIT_MS, purpose);
+    await ensureLoaded(db, id, undefined, wait, purpose);
   } catch (err) {
+    noteSwitch(res, engineState().status === 'loading' ? 'pc-loading' : 'pc-busy');
     warmFailedAt = Date.now();
     if (pref === 'local-only') throw err; // the cloud may not answer in this mode
   } // otherwise the request goes on to the cloud while the model keeps loading
