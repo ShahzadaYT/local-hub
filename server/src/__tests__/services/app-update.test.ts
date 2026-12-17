@@ -9,7 +9,7 @@ const privateRepo = (tag: string) => releaseSource(async args => {
   return JSON.stringify({ tagName: tag });
 }, (async () => new Response('', { status: 404 })) as typeof fetch);
 
-const publicRepo = (tag: string, served: string, digestOf = served, host = 'https://github.com/ShahzadaYT/local-hub/releases/download/t/Setup.exe') => releaseSource(
+const publicRepo = (tag: string, served: string, digestOf = served, host = 'https://github.com/ShahzadaYT/tandemind/releases/download/t/Setup.exe') => releaseSource(
   async () => { throw new Error('gh must not be needed'); },
   (async (url: string) => (String(url).includes('api.github.com')
     ? Response.json({ tag_name: tag, assets: [{ name: 'Setup.exe', browser_download_url: host, digest: `sha256:${createHash('sha256').update(digestOf).digest('hex')}` }] })
