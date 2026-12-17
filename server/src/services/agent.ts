@@ -184,6 +184,31 @@ const TOOL_DEFS = {
 } as const;
 
 type ToolName = keyof typeof TOOL_DEFS;
+
+type CheckMode = 'draft-review' | 'cloud-review';
+/** What the hub is set to, as far as a run needs to know. */
+export interface RoutingInfo {
+  /** Private is on: nothing may go to a cloud model, and nobody is asked whether it may. */
+  privateOnly: () => boolean;
+  /** The checking mode chosen on Home, if any. */
+  checkMode: () => CheckMode | null;
+}
+const NO_ROUTING: RoutingInfo = { privateOnly: () => false, checkMode: () => null };
+
+const REVIEW_SYSTEM = 'You check the work of another assistant that did a job with tools. Compare what was asked with what was actually done, including every number and file. ' +
+  'If it is correct and complete, reply with exactly LGTM. Otherwise list the concrete mistakes, one per line, each starting with "- ". Do not do the job yourself.';
+
+function reviewRequest(run: AgentRun, answer: string): ChatMessage[] {
+  const steps = run.steps.filter(s => s.kind === 'tool' && s.tool !== 'send_to_cloud' && s.tool !== 'use_cloud')
+    .map(s => `${s.tool} ${clip(JSON.stringify(s.args ?? {}), 800)}\n-> ${clip(s.result ?? '', 2000)}`);
+  const files = (run.changed ?? []).slice(0, 6).map(rel => {
+    try { return `--- ${rel} as it is now\n${clip(fs.readFileSync(safePath(run.folder, rel), 'utf8'), 4000)}`; } catch { return `--- ${rel} (no longer there)`; }
+  });
+  return [
+    { role: 'system', content: REVIEW_SYSTEM },
+    { role: 'user', content: [`THE JOB:\n${run.task}`, `WHAT THE ASSISTANT DID:\n${steps.join('\n\n') || '(no tools used)'}`, ...files, `WHAT IT SAYS:\n${answer}`].join('\n\n') },
+  ];
+}
 const WEB_TOOLS: ReadonlySet<string> = new Set(['web_search', 'fetch_url']);
 /** Tools whose result can contain something private from this PC. */
 const readsThisPc = (tool?: string) => !!tool && (['list_folder', 'read_file', 'search_files', 'edit_file', 'run_command', 'read_skill_file'].includes(tool) || tool.startsWith('ext_'));
@@ -424,7 +449,7 @@ export function startRun(
   input: { task: string; folder: string; model?: string; mode?: string; maxSteps?: number; allowWeb?: boolean; skills?: string[]; followUp?: string; cloudHelp?: CloudHelp },
   chat: ChatFn,
   openExtensions?: () => Promise<AgentExtensions>,
-  opts: { scheduled?: boolean; save?: boolean; cloudReady?: () => boolean; isLocalModel?: (name: string) => boolean } = {},
+  opts: { scheduled?: boolean; save?: boolean; cloudReady?: () => boolean; isLocalModel?: (name: string) => boolean; routing?: RoutingInfo } = {},
 ): AgentRun {
   const task = (input.task ?? '').trim();
   if (!task) throw new AgentError('Say what the agent should do');
@@ -454,6 +479,11 @@ export function startRun(
   };
   if (parent && hasReadPc(parent)) run.readPc = true;
   if (parent?.cloudOk) run.cloudOk = true;
+  // A cloud model took over this conversation because the chosen one could not do it. It keeps the
+  // conversation, unless the person picks Local or a particular model for the next message.
+  if (parent?.onCloud && input.mode !== 'private' && !opts.routing?.privateOnly() && (!input.model || input.model === 'auto')) {
+    Object.assign(run, { onCloud: true, cloudOk: true, mode: 'cloud', model: undefined });
+  }
   // The parent's system prompt is dropped: this run writes its own (tools and skills can differ).
   const prior = parent ? (transcripts.get(parent.id) ?? stored?.messages ?? []).slice(1) : [];
   if (opts.save) run.root = parent?.root ?? run.id;
@@ -464,7 +494,7 @@ export function startRun(
   controllers.set(run.id, ctl);
   const skills = resolveSkills(input.skills);
   run.skills = skills.map(x => x.name);
-  void loop(run, chat, ctl, openExtensions, skills, prior, opts.cloudReady ?? (() => false), opts.isLocalModel ?? (() => false)).finally(() => controllers.delete(run.id));
+  void loop(run, chat, ctl, openExtensions, skills, prior, opts.cloudReady ?? (() => false), opts.isLocalModel ?? (() => false), opts.routing ?? NO_ROUTING).finally(() => controllers.delete(run.id));
   return run;
 }
 
@@ -502,7 +532,7 @@ export function announcesMoreWork(text: string | null): boolean {
   return /[:…]$|\.\.\.$/.test(t) || /(^|[.!]\s+)(now[, ]|next[, ]|let me\b|let's\b|i'll\b|i will\b|i am going to\b|i'm going to\b)[^.!?]*[.!]?$/i.test(t);
 }
 
-async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExtensions?: () => Promise<AgentExtensions>, skills: SkillDoc[] = [], prior: ChatMessage[] = [], cloudReady: () => boolean = () => false, isLocalModel: (name: string) => boolean = () => false): Promise<void> {
+async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExtensions?: () => Promise<AgentExtensions>, skills: SkillDoc[] = [], prior: ChatMessage[] = [], cloudReady: () => boolean = () => false, isLocalModel: (name: string) => boolean = () => false, routing: RoutingInfo = NO_ROUTING): Promise<void> {
   const { signal } = ctl;
   let exts: AgentExtensions | undefined;
 
@@ -526,31 +556,79 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
    * One model call. Once the task has read something on this PC, the call is made in
    * private mode (local model only) until the person allows a cloud model to see it.
    */
-  const callModel = async (messages: ChatMessage[], tools: unknown[]): Promise<ChatReply> => {
-    const send = () => chat(messages, tools, { model: run.model, mode: run.mode, signal });
-    if (run.cloudOk || run.onCloud || !hasReadPc(run)) return send();
-    const picked = (!!run.mode && CLOUD_MODES.has(run.mode)) || (!!run.model && run.model !== 'auto' && !isLocalModel(run.model));
-    let reason = 'This task is set to use a cloud model.';
-    if (!picked) {
-      try {
-        return await chat(messages, tools, { model: run.model, mode: 'private', signal });
-      } catch (e) {
-        if (signal.aborted || !cloudReady()) throw e;
-        reason = `No model on your PC could take this step (${(e instanceof Error ? e.message : String(e)).slice(0, 200)}).`;
-      }
-    }
+  /** Private on Home. (Local picked for one run is different: that run may still offer the cloud if it gets stuck.) */
+  const isPrivate = () => routing.privateOnly();
+  /** The checking mode this run is in: asked for on the run, or chosen on Home for an Automatic run. */
+  const checking = (): CheckMode | null => {
+    if (isPrivate() || run.onCloud) return null;
+    if (run.mode === 'draft-review' || run.mode === 'cloud-review') return run.mode;
+    return !run.mode && (!run.model || run.model === 'auto') ? routing.checkMode() : null;
+  };
+  /** Ask, once per task, whether what has been read on this PC may go to a cloud model. */
+  const allowCloud = async (reason: string): Promise<boolean> => {
+    if (run.cloudOk || !hasReadPc(run)) return true;
     const step = addStep(run, { kind: 'tool', tool: 'send_to_cloud', args: { reason }, needsApproval: true, status: 'pending' });
-    if (!(await ask(step))) { step.result = 'Nothing was sent.'; throw new SendDeclined(); }
+    if (!(await ask(step))) { step.result = 'Nothing was sent.'; return false; }
     step.status = 'done';
     step.result = 'Allowed for this task.';
     run.cloudOk = true;
-    return send();
+    return true;
+  };
+  /**
+   * One model call. Once the task has read something on this PC, a cloud model only sees it
+   * after the person says so; on Private it never does and nobody is asked.
+   */
+  const callModel = async (messages: ChatMessage[], tools: unknown[]): Promise<ChatReply> => {
+    const via = (mode: string | undefined) => chat(messages, tools, { model: run.model, mode, signal });
+    const check = checking();
+    if (check === 'cloud-review') {
+      if (!(await allowCloud('A cloud model does this task and the model on your PC checks it.'))) throw new SendDeclined();
+      return via('cloud');
+    }
+    if (run.onCloud) return via(run.mode);
+    const picked = (!!run.mode && CLOUD_MODES.has(run.mode) && !check) || (!!run.model && run.model !== 'auto' && !isLocalModel(run.model));
+    if (!check && !isPrivate() && (run.cloudOk || !hasReadPc(run))) return via(run.mode);
+    let reason = 'This task is set to use a cloud model.';
+    if (!picked || isPrivate()) {
+      try {
+        return await via('private');
+      } catch (e) {
+        if (signal.aborted) throw e;
+        const why = (e instanceof Error ? e.message : String(e)).slice(0, 300);
+        if (isPrivate()) throw new AgentError(`The model on your PC could not finish this step (${why}). You are on Private, so nothing was sent to a cloud model. Load a model under Models and try again, or switch to Automatic.`);
+        if (run.mode === 'private' || !cloudReady()) throw e; // Local for this run: the take-over offer decides
+        reason = `No model on your PC could take this step (${why}).`;
+      }
+    }
+    if (!(await allowCloud(reason))) throw new SendDeclined();
+    return via(check ? 'cloud' : run.mode);
+  };
+  /**
+   * In a checking mode, the other side looks at the finished work. Returns what to show under
+   * the answer, and the mistakes it found (null = none, or nobody could check).
+   */
+  const review = async (answer: string, worker: RouteInfo | undefined): Promise<{ route?: RouteInfo; critique: string | null }> => {
+    const check = checking();
+    if (!check) return { route: worker, critique: null };
+    const cloudChecks = check === 'draft-review';
+    const unchecked = { route: worker ? { ...worker, note: (cloudChecks ? 'no-cloud-check' : 'no-local-check') as RouteInfo['note'] } : undefined, critique: null };
+    if (cloudChecks && (!cloudReady() || !(await allowCloud('To double-check the work, a cloud model needs to see it.')))) return unchecked;
+    try {
+      const reply = await chat(reviewRequest(run, answer), [], { mode: cloudChecks ? 'cloud' : 'private', signal });
+      const text = (reply.content ?? '').trim();
+      if (!text) return unchecked;
+      const hop = { where: (cloudChecks ? 'cloud' : 'pc') as 'cloud' | 'pc', model: reply.route?.hops[0]?.model ?? reply.model ?? '', did: 'checked' as const };
+      return { route: { hops: [...(worker?.hops ?? []), hop] }, critique: /^\W*lgtm\b/i.test(text) ? null : text.slice(0, 2000) };
+    } catch (e) {
+      if (signal.aborted) throw e;
+      return unchecked;
+    }
   };
 
   let cloudOffered = false;
   /** The chosen model hit a limit. Hand the run to a cloud model if the person allows it. True = carry on, on cloud. */
   const cloudTakeover = async (reason: string): Promise<boolean> => {
-    if (cloudOffered || run.onCloud || run.mode === 'cloud' || (run.cloudHelp ?? 'off') === 'off' || !cloudReady()) return false;
+    if (cloudOffered || run.onCloud || isPrivate() || run.mode === 'cloud' || (run.cloudHelp ?? 'off') === 'off' || !cloudReady()) return false;
     cloudOffered = true;
     const auto = run.cloudHelp === 'auto';
     const step = addStep(run, { kind: 'tool', tool: 'use_cloud', args: { reason }, needsApproval: !auto, status: auto ? 'approved' : 'pending' });
@@ -580,6 +658,8 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
     const allowedNames = [...toolList(run.allowWeb, skills.length > 0), ...run.extensionTools];
     let failures = 0;
     let nudges = 0;
+    /** Set once the work has been checked: the label to show if the agent then fixes something. */
+    let checked: RouteInfo | undefined;
     for (;;) {
       if (signal.aborted) throw new DOMException('stopped', 'AbortError');
       if (run.modelCalls >= run.maxSteps) {
@@ -613,7 +693,20 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
           continue;
         }
         messages.push({ role: 'assistant', content: reply.content ?? '' });
-        addStep(run, { kind: 'final', text: reply.content ?? '', model: reply.model, ...(reply.route ? { route: reply.route } : {}) });
+        let route = reply.route;
+        if (checked) {
+          route = { hops: [...checked.hops, ...(reply.route?.hops[0] ? [{ ...reply.route.hops[0], did: 'fixed' as const }] : [])] };
+        } else if (reply.content?.trim()) {
+          const verdict = await review(reply.content, reply.route);
+          route = verdict.route;
+          if (verdict.critique && run.modelCalls < run.maxSteps) {
+            checked = verdict.route;
+            addStep(run, { kind: 'model', text: `Second opinion:\n${verdict.critique}` });
+            messages.push({ role: 'user', content: `A second model checked your work and found this:\n${verdict.critique}\nIf it is right, fix the problem with your tools. If it is wrong, say why. Then give your final answer.` });
+            continue;
+          }
+        }
+        addStep(run, { kind: 'final', text: reply.content ?? '', model: reply.model, ...(route ? { route } : {}) });
         run.status = 'done';
         return;
       }

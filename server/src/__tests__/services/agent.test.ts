@@ -315,3 +315,103 @@ describe('what the agent has read stays on this PC until the person says otherwi
     await until(run, r => r.status === 'stopped');
   });
 });
+
+describe('after a cloud model has taken over', () => {
+  // The local model always fails; a cloud model always answers.
+  function flaky() {
+    const modes: (string | undefined)[] = [];
+    const fn: ChatFn = async (_m, _t, opts) => {
+      modes.push(opts.mode);
+      if (opts.mode !== 'cloud') throw new Error('the local model ran out of context');
+      return say('done by the cloud');
+    };
+    return { fn, modes };
+  }
+  async function takenOver() {
+    const m = flaky();
+    const first = startRun({ task: 'do the job', folder: dir, cloudHelp: 'ask' }, m.fn, undefined, { cloudReady: () => true });
+    await until(first, r => r.status === 'waiting');
+    expect(waitingStep(first)!.tool).toBe('use_cloud');
+    answerApproval(first.id, waitingStep(first)!.id, true);
+    await until(first, r => r.status === 'done');
+    m.modes.length = 0;
+    return { ...m, first };
+  }
+
+  it('the next message stays with the cloud model, without failing locally first or asking again', async () => {
+    const { fn, modes, first } = await takenOver();
+    const next = startRun({ task: 'now the next part', folder: dir, followUp: first.id, mode: '', cloudHelp: 'ask' }, fn, undefined, { cloudReady: () => true });
+    await until(next, r => !['running'].includes(r.status));
+    expect(next.status).toBe('done');
+    expect(modes).toEqual(['cloud']);
+    expect(next.steps.some(s => s.tool === 'use_cloud')).toBe(false);
+  });
+
+  it('but choosing Local for the next message goes back to the local model', async () => {
+    const { fn, modes, first } = await takenOver();
+    const next = startRun({ task: 'locally please', folder: dir, followUp: first.id, mode: 'private', cloudHelp: 'off' }, fn, undefined, { cloudReady: () => true });
+    await until(next, r => !['running', 'waiting'].includes(r.status));
+    expect(modes[0]).toBe('private');
+  });
+});
+
+describe('checking modes apply to the agent', () => {
+  const routing = (checkMode: 'draft-review' | 'cloud-review') => ({ privateOnly: () => false, checkMode: () => checkMode });
+  function scripted(replies: ChatReply[]) {
+    const calls: { mode?: string; text: string }[] = [];
+    let i = 0;
+    const fn: ChatFn = async (m, _t, opts) => { calls.push({ mode: opts.mode, text: JSON.stringify(m) }); return replies[Math.min(i++, replies.length - 1)]!; };
+    return { fn, calls };
+  }
+  it('double-checked: the PC does the work and a cloud model checks it', async () => {
+    const m = scripted([say('The total is 74.'), say('LGTM')]);
+    const run = startRun({ task: 'add 12+30+7+25', folder: dir }, m.fn, undefined, { cloudReady: () => true, routing: routing('draft-review') });
+    await until(run, r => r.status === 'done');
+    expect(m.calls.map(c => c.mode)).toEqual(['private', 'cloud']);
+    expect(run.steps.at(-1)!.route?.hops.map(h => `${h.did}:${h.where}`)).toContain('checked:cloud');
+  });
+  it('a mistake found by the checker goes back to the agent to fix', async () => {
+    const m = scripted([say('The total is 72.'), say('- the total should be 74'), say('Sorry, the total is 74.')]);
+    const run = startRun({ task: 'add 12+30+7+25', folder: dir }, m.fn, undefined, { cloudReady: () => true, routing: routing('draft-review') });
+    await until(run, r => r.status === 'done');
+    expect(m.calls).toHaveLength(3);
+    expect(m.calls[2]!.text).toContain('should be 74');
+    expect(run.steps.at(-1)!.text).toContain('74');
+  });
+  it('asks before the checker sees anything read from the folder, and says so when refused', async () => {
+    fs.writeFileSync(path.join(dir, 'notes.txt'), 'PRIVATE-MARKER');
+    const m = scripted([call('read_file', { path: 'notes.txt' }), { content: 'done', toolCalls: [], route: { hops: [{ where: 'pc', model: 'q', did: 'answered' }] } } as ChatReply]);
+    const run = startRun({ task: 't', folder: dir }, m.fn, undefined, { cloudReady: () => true, routing: routing('draft-review') });
+    await until(run, r => r.status === 'waiting');
+    expect(waitingStep(run)!.tool).toBe('send_to_cloud');
+    answerApproval(run.id, waitingStep(run)!.id, false);
+    await until(run, r => r.status === 'done');
+    expect(m.calls.some(c => c.mode === 'cloud')).toBe(false);
+    expect(run.steps.at(-1)!.route?.note).toBe('no-cloud-check');
+  });
+  it('cloud, checked by your PC: a cloud model works and the PC checks', async () => {
+    const m = scripted([say('The total is 74.'), say('LGTM')]);
+    const run = startRun({ task: 'add', folder: dir }, m.fn, undefined, { cloudReady: () => true, routing: routing('cloud-review') });
+    await until(run, r => r.status === 'done');
+    expect(m.calls.map(c => c.mode)).toEqual(['cloud', 'private']);
+  });
+});
+
+describe('Private', () => {
+  it('never offers the cloud, even when the local model fails after reading files', async () => {
+    fs.writeFileSync(path.join(dir, 'notes.txt'), 'PRIVATE-MARKER');
+    const modes: (string | undefined)[] = [];
+    let i = 0;
+    const fn: ChatFn = async (_m, _t, opts) => {
+      modes.push(opts.mode);
+      if (i++ === 0) return call('read_file', { path: 'notes.txt' });
+      throw new Error('the model crashed');
+    };
+    const run = startRun({ task: 't', folder: dir, cloudHelp: 'ask' }, fn, undefined, { cloudReady: () => true, routing: { privateOnly: () => true, checkMode: () => null } });
+    await until(run, r => !['running', 'waiting'].includes(r.status));
+    expect(run.status).toBe('error');
+    expect(run.steps.some(s => s.tool === 'send_to_cloud' || s.tool === 'use_cloud')).toBe(false);
+    expect(run.steps.at(-1)!.text).toContain('You are on Private, so nothing was sent');
+    expect(modes.every(m => m === 'private')).toBe(true);
+  });
+});

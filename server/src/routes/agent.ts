@@ -2,7 +2,8 @@ import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { getDb, getUnifiedApiKey } from '../db/index.js';
-import { pickLocalTarget, reviewCandidates } from '../services/hub-modes.js';
+import { defaultHubMode, pickLocalTarget, reviewCandidates } from '../services/hub-modes.js';
+import { routePref } from '../services/route-pref.js';
 import { scanModelsCached } from '../services/engine.js';
 import { recoverFolders } from '../services/agent-sandbox.js';
 import { loadExtensions, openEnabledExtensions, type AgentExtensions } from '../services/mcp-client.js';
@@ -50,6 +51,10 @@ export function launchRun(port: number, input: StartInput, opts: { scheduled?: b
   return startRun(rest, chatOverride ?? hubChat(base, getUnifiedApiKey()), open, {
     ...opts,
     cloudReady: () => reviewCandidates(getDb()).length > 0,
+    routing: {
+      privateOnly: () => routePref() === 'local-only',
+      checkMode: () => { const m = defaultHubMode(); return m === 'draft-review' || m === 'cloud-review' ? m : null; },
+    },
     isLocalModel: name => pickLocalTarget(getDb(), name)?.modelId === name || scanModelsCached().some(m => m.id === name.replace(/^local\//, '')),
   });
 }
