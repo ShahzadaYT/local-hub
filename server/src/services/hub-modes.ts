@@ -45,11 +45,11 @@ export function parseHubMode(req: Pick<Request, 'headers' | 'body'>): HubMode | 
   throw new HubError(`unknown hub mode "${String(value)}"; use ${HUB_MODES.join(' | ')} or omit it`, 400, 'invalid_request_error');
 }
 
-interface ChainRow { model_id: string; base_url: string | null; platform: string; usable: number; rank: number }
+interface ChainRow { model_id: string; base_url: string | null; platform: string; usable: number; rank: number; tools: number }
 
 function chainRows(db: Db): ChainRow[] {
   return db.prepare(`
-    SELECT m.model_id, k.base_url, m.platform, m.intelligence_rank AS rank,
+    SELECT m.model_id, k.base_url, m.platform, m.intelligence_rank AS rank, m.supports_tools AS tools,
            EXISTS (SELECT 1 FROM api_keys a WHERE a.enabled = 1 AND (a.id = m.key_id OR (m.key_id IS NULL AND a.platform = m.platform))) AS usable
       FROM fallback_config f
       JOIN models m ON m.id = f.model_db_id
@@ -74,9 +74,9 @@ export function pickLocalTarget(db: Db, preferred?: string): LocalTarget | null 
 const NEVER_REVIEWER = new Set(['aihorde']);
 
 /** Usable cloud models, best-ranked first: the reviewer choices. */
-export function reviewCandidates(db: Db): { id: string; platform: string }[] {
+export function reviewCandidates(db: Db, needTools = false): { id: string; platform: string }[] {
   return chainRows(db)
-    .filter(r => !isLocalRow(r) && r.usable && !NEVER_REVIEWER.has(r.platform))
+    .filter(r => !isLocalRow(r) && r.usable && !NEVER_REVIEWER.has(r.platform) && (!needTools || r.tools))
     .sort((a, b) => a.rank - b.rank)
     .map(r => ({ id: r.model_id, platform: r.platform }));
 }
@@ -165,7 +165,7 @@ export async function runHubMode(mode: HubMode, messages: ChatMessage[], deps: H
   if (mode === 'cloud') {
     // Cloud only: the local model is never asked, not even as a fallback.
     const answer = await deps.cloud(messages, { answer: true });
-    if (!answer || !isUsable(answer)) throw new HubError('No cloud model answered. Add a free key under Models > Cloud keys, or pick Local.', 503, 'hub_cloud_unavailable');
+    if (!answer || !isUsable(answer)) throw new HubError('No cloud model could answer just now. Free ones are often busy or rate-limited: wait a minute and try again, add another provider under Models > Cloud keys, or use a model on your PC.', 503, 'hub_cloud_unavailable');
     return done(answer, ['cloud']);
   }
 
@@ -277,8 +277,11 @@ const CLOUD_TRIES = 4;
  */
 export function cloudViaGateway(models: string[], sampling: CompletionOptions, port: number, localModels: ReadonlySet<string> = new Set()): HubDeps['cloud'] {
   return async (messages, o) => {
-    for (const model of models.slice(0, CLOUD_TRIES)) {
-      if (o?.signal?.aborted) return null;
+    // An answer is worth trying every model for: free ones are rate-limited in bunches, and
+    // stopping after a few fails while others work. A review is optional, so it stays short.
+    const deadline = Date.now() + (o?.answer ? 180_000 : 120_000);
+    for (const model of o?.answer ? models : models.slice(0, CLOUD_TRIES)) {
+      if (o?.signal?.aborted || Date.now() > deadline) return null;
       const body = o?.answer
         ? { ...sampling, model, messages, max_tokens: sampling.max_tokens ?? 2500 }
         : { model, messages, temperature: 0, max_tokens: 2500 };
@@ -363,8 +366,12 @@ export async function handleHubMode(req: Request, res: Response, auth: ResolvedA
     const options = requestOptions(body);
     let cloud: HubDeps['cloud'] = async () => null;
     if (mode !== 'private') {
+      // A request with tools (the agent) goes only to models that can call them.
+      const needTools = Array.isArray(body.tools) && body.tools.length > 0;
+      const candidates = reviewCandidates(db, needTools).map(c => c.id);
       const reviewer = pickReviewModel(db);
-      const models = [...new Set([...(reviewer ? [reviewer] : []), ...reviewCandidates(db).map(c => c.id)])];
+      const first = reviewer && (!needTools || candidates.includes(reviewer)) ? [reviewer] : [];
+      const models = [...new Set([...first, ...candidates])];
       if (models.length) cloud = cloudViaGateway(models, options, req.socket.localPort ?? Number(loadConfig().port), new Set(chainRows(db).filter(isLocalRow).map(r => r.model_id)));
       else console.warn(`[hub] ${mode}: no usable cloud model (add a provider key or set hub_review_model)`);
     }

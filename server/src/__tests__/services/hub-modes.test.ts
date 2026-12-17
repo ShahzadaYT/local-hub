@@ -271,3 +271,28 @@ describe('cloudViaGateway', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 });
+
+describe('cloudViaGateway when the best models are rate-limited', () => {
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+  async function tried(answer: boolean) {
+    initDb(':memory:');
+    const seen: string[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      const model = JSON.parse(init.body as string).model as string;
+      seen.push(model);
+      return model === 'g'
+        ? new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'finally' }, finish_reason: 'stop' }] }), { headers: { 'x-routed-via': 'kilo/g' } })
+        : new Response('rate limited', { status: 429 });
+    });
+    try {
+      const out = await cloudViaGateway(ids, {}, 31416)([{ role: 'user', content: 'q' }] as any, { answer });
+      return { seen, text: out?.text ?? null };
+    } finally { vi.unstubAllGlobals(); }
+  }
+  it('keeps going until one answers', async () => {
+    expect(await tried(true)).toEqual({ seen: ids, text: 'finally' });
+  });
+  it('still keeps an optional review short', async () => {
+    expect(await tried(false)).toEqual({ seen: ids.slice(0, 4), text: null });
+  });
+});

@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 // Nothing is checked or downloaded until a button is pressed.
 // Releases are tagged v<version>-r<N>. Raise BUILD when cutting a release.
 
-export const BUILD = 22;
+export const BUILD = 23;
 const REPO = 'ShahzadaYT/local-hub';
 
 // Once the repository is public this needs nothing on the PC: GitHub's releases API
