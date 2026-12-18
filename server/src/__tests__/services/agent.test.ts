@@ -30,6 +30,26 @@ async function until(run: AgentRun, pred: (r: AgentRun) => boolean) {
 }
 const waitingStep = (r: AgentRun) => r.steps.find(s => s.status === 'pending');
 
+describe('parallel read-only calls', () => {
+  it('runs several reads from one reply and answers each', async () => {
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'AAA'); fs.writeFileSync(path.join(dir, 'b.txt'), 'BBB');
+    const seen: any[][] = [];
+    const chat: ChatFn = async messages => {
+      seen.push(messages.map(m => ({ ...m })));
+      return seen.length === 1
+        ? { content: null, toolCalls: [{ name: 'read_file', args: { path: 'a.txt' }, id: 'x1' }, { name: 'read_file', args: { path: 'b.txt' }, id: 'x2' }], model: 'fake/model' }
+        : say('done');
+    };
+    const run = startRun({ task: 't', folder: dir }, chat);
+    await until(run, r => r.status === 'done');
+    expect(run.modelCalls).toBe(2);
+    expect(run.steps.filter(s => s.tool === 'read_file').map(s => s.result)).toEqual(['AAA', 'BBB']);
+    const last = seen[1]!;
+    expect(last.filter(m => m.role === 'tool').map(m => m.tool_call_id)).toEqual(['x1', 'x2']);
+    expect(last.find(m => m.tool_calls)!.tool_calls).toHaveLength(2);
+  });
+});
+
 describe('read_file ranges', () => {
   it('returns numbered lines for a range and for a big file', async () => {
     fs.writeFileSync(path.join(dir, 'big.txt'), Array.from({ length: 1000 }, (_, i) => `row ${i + 1} ${"x".repeat(30)}`).join('\n'));
