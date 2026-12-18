@@ -39,6 +39,7 @@ import { ConversationSidebar } from '@/components/playground/conversation-sideba
 import { readHubMode, writeHubMode } from '@/lib/hub-modes'
 import { SettingsRail } from '@/components/playground/settings-rail'
 import { AgentWorkspace } from '@/components/playground/agent-workspace'
+import { readAgentSettings, writeAgentSettings, type AgentRunSettings } from '@/lib/agent'
 import { SchedulesTab } from '@/components/schedules-tab'
 import { ProjectsTab } from '@/components/projects-tab'
 import { WaitingBadge } from '@/components/waiting-badge'
@@ -369,6 +370,11 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
     const key = section === 'agent' ? AGENT_SETTINGS_OPEN_KEY : SETTINGS_OPEN_KEY
     return localStorage.getItem(key) === 'true' && initialRailOpen(key)
   })
+  const [agentSettings, setAgentSettings] = useState<AgentRunSettings>(() => readAgentSettings())
+  const updateAgentSettings = (next: AgentRunSettings) => {
+    setAgentSettings(next)
+    writeAgentSettings(next)
+  }
   // Mirrors of state the async save paths read AFTER their closure was made:
   // a stream that started before the row existed still has to save into it.
   const conversationIdRef = useRef<number | null>(null)
@@ -1297,7 +1303,13 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
 
       <div className="flex min-w-0 flex-1 flex-col">
         {agentOn ? (
-          <AgentWorkspace model={selectedModel} mode={selectedModel === 'auto' ? hubMode : 'off'} onSaved={refreshConversations} />
+          <AgentWorkspace
+            model={selectedModel}
+            mode={selectedModel === 'auto' ? hubMode : 'off'}
+            onSaved={refreshConversations}
+            runSettings={agentSettings}
+            onRunSettingsChange={updateAgentSettings}
+          />
         ) : (<>
         <div ref={transcriptRef} className="min-h-0 flex-1 overflow-y-auto p-6">
           {/* The chat sits in a centred column; the composer below shares its width. */}
@@ -1597,6 +1609,7 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
         webSearchAvailable={webSearchAvailable}
         webSearchUnavailableHint={webSearchUnavailableHint}
         webSearchChain={usableEngines.map(e => e.displayName).join(' → ')}
+        agentSettings={{ value: agentSettings, onChange: updateAgentSettings }}
       />
       )}
     </div>

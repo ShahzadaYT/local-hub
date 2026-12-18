@@ -16,8 +16,8 @@ import { shortModel } from '@/lib/history'
 import { listSkills } from '@/lib/skills'
 import { createConversation, updateConversation, type ChatMessage } from '@/lib/playground-conversations'
 import {
-  CLOUD_HELP_KEY, FOLDER_KEY, STATUS_LABEL, approveAgentStep, commandWarnings, describeStep, getAgentRun, isActive, readCloudHelp,
-  runModel, runToMarkdown, startAgentRun, stopAgentRun, undoAgentRun, type AgentRun, type AgentStep, type CloudHelp,
+  FOLDER_KEY, MAX_STEPS_CAP, STATUS_LABEL, approveAgentStep, clampMaxSteps, commandWarnings, describeStep, getAgentRun, isActive, readAllowWeb, readCloudHelp, readMaxSteps,
+  runModel, runToMarkdown, startAgentRun, stopAgentRun, undoAgentRun, writeAgentSettings, type AgentRun, type AgentRunSettings, type AgentStep, type CloudHelp,
 } from '@/lib/agent'
 
 // The Agent page's conversation: pick a folder, say what to do, watch each step,
@@ -212,7 +212,7 @@ const CLOUD_HELP: { id: CloudHelp; label: string }[] = [
   { id: 'off', label: 'stop' },
 ]
 
-export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = 'Back to recipes', initialRuns = [], onThread }: {
+export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = 'Back to recipes', initialRuns = [], onThread, runSettings, onRunSettingsChange }: {
   /** A saved conversation to reopen, oldest run first. */
   initialRuns?: AgentRun[]
   /** Told the conversation's id when one starts, and null when the person presses New task. */
@@ -224,12 +224,27 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
   attach?: { runId: string; title?: string }
   onBack?: () => void
   backLabel?: string
+  runSettings?: AgentRunSettings
+  onRunSettingsChange?: (next: AgentRunSettings) => void
 }) {
   const [folder, setFolder] = useState(() => localStorage.getItem(FOLDER_KEY) ?? '')
   const [task, setTask] = useState('')
-  const [allowWeb, setAllowWeb] = useState(() => initialRuns.at(-1)?.allowWeb ?? true)
-  const [cloudHelp, setCloudHelp] = useState<CloudHelp>(readCloudHelp)
-  const [maxSteps, setMaxSteps] = useState(25)
+  const [localAllowWeb, setLocalAllowWeb] = useState(() => initialRuns.at(-1)?.allowWeb ?? readAllowWeb())
+  const [localCloudHelp, setLocalCloudHelp] = useState<CloudHelp>(readCloudHelp)
+  const [localMaxSteps, setLocalMaxSteps] = useState<number>(readMaxSteps)
+  const allowWeb = runSettings ? runSettings.allowWeb : localAllowWeb
+  const cloudHelp = runSettings ? runSettings.cloudHelp : localCloudHelp
+  const maxSteps = runSettings ? runSettings.maxSteps : localMaxSteps
+  const updateRunSettings = (patch: Partial<AgentRunSettings>) => {
+    const next: AgentRunSettings = { maxSteps, allowWeb, cloudHelp, ...patch }
+    if (onRunSettingsChange) onRunSettingsChange(next)
+    else {
+      if (patch.maxSteps !== undefined) setLocalMaxSteps(next.maxSteps)
+      if (patch.allowWeb !== undefined) setLocalAllowWeb(next.allowWeb)
+      if (patch.cloudHelp !== undefined) setLocalCloudHelp(next.cloudHelp)
+      writeAgentSettings(next)
+    }
+  }
   // Skills for this run: null = the globally enabled ones, else the chosen ids.
   const [pickedSkills, setPickedSkills] = useState<string[] | null>(null)
   const { data: skillList } = useQuery({ queryKey: ['skills'], queryFn: listSkills })
@@ -332,8 +347,8 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
     }
   }
 
-  const followUp = async () => {
-    const text = reply.trim()
+  const followUp = async (overrideText?: string) => {
+    const text = (overrideText ?? reply).trim()
     if (!text || !run || starting) return
     setError('')
     setStarting(true)
@@ -342,7 +357,7 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
       qc.setQueryData(['agent-run', r.id], r)
       setTurns(t => [...t, run])
       setRunId(r.id)
-      setReply('')
+      if (!overrideText) setReply('')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not send that')
     } finally {
@@ -368,8 +383,7 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
   }
 
   const pickCloudHelp = (v: CloudHelp) => {
-    setCloudHelp(v)
-    try { localStorage.setItem(CLOUD_HELP_KEY, v) } catch { /* the choice just will not persist */ }
+    updateRunSettings({ cloudHelp: v })
   }
 
   const pending = run?.steps.find(s => s.status === 'pending')
@@ -432,12 +446,12 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
               </select>
             </label>
             <label className="flex min-h-7 items-center gap-2">
-              <input type="checkbox" checked={allowWeb} onChange={e => setAllowWeb(e.target.checked)} />
+              <input type="checkbox" checked={allowWeb} onChange={e => updateRunSettings({ allowWeb: e.target.checked })} />
               Can search the web
             </label>
             <label className="flex min-h-7 items-center gap-2">
               Up to
-              <Input type="number" min={1} max={60} aria-label="Step limit" className="h-7 w-14" value={maxSteps} onChange={e => setMaxSteps(Math.min(60, Math.max(1, Number(e.target.value) || 25)))} />
+              <Input type="number" min={1} max={MAX_STEPS_CAP} aria-label="Step limit" className="h-7 w-16" value={maxSteps} onChange={e => updateRunSettings({ maxSteps: clampMaxSteps(Number(e.target.value)) })} />
               steps
             </label>
           </div>
@@ -508,6 +522,21 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
       </div>
       {!active && !attach && (
         <form className="mx-auto w-full max-w-2xl shrink-0 space-y-2 px-4 pb-4 sm:px-6" onSubmit={e => { e.preventDefault(); void followUp() }}>
+          {run.status === 'limit' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-xs">
+              <span className="text-muted-foreground">
+                Paused at {run.modelCalls}/{run.maxSteps} steps.
+              </span>
+              <Button
+                type="button"
+                size="xs"
+                disabled={starting}
+                onClick={() => void followUp('Continue from where you stopped and finish the task.')}
+              >
+                Continue (+{maxSteps} steps)
+              </Button>
+            </div>
+          )}
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <div className="flex items-end gap-2 rounded-2xl border bg-card p-2 shadow-sm transition-shadow focus-within:shadow-md focus-within:ring-2 focus-within:ring-ring/40">
             <Textarea

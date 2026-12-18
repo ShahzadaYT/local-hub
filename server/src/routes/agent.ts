@@ -33,7 +33,7 @@ export const startSchema = z.object({
   folder: z.string().min(1).max(1000),
   model: z.string().max(200).optional(),
   mode: z.string().max(40).optional(),
-  maxSteps: z.number().int().min(1).max(40).optional(),
+  maxSteps: z.number().int().min(1).max(200).optional(),
   allowWeb: z.boolean().optional(),
   // Id of the finished run this message replies to: same folder, same conversation.
   followUp: z.string().max(100).optional(),

@@ -21,6 +21,13 @@ import {
   type ReasoningControl,
   type ReasoningEffort,
 } from '@/lib/playground-reasoning'
+import {
+  DEFAULT_MAX_STEPS,
+  MAX_STEPS_CAP,
+  clampMaxSteps,
+  type AgentRunSettings,
+  type CloudHelp,
+} from '@/lib/agent'
 import { useI18n } from '@/i18n'
 
 // The Playground's right-hand settings rail: everything that shapes the NEXT
@@ -89,6 +96,8 @@ export interface SettingsRailProps {
   webSearchUnavailableHint?: string
   /** Enabled engines in failover order, e.g. "Tavily → Exa". */
   webSearchChain: string
+  /** Agent run defaults when section === 'agent'. */
+  agentSettings?: { value: AgentRunSettings; onChange: (next: AgentRunSettings) => void }
 }
 
 function SamplingControlRow({
@@ -296,6 +305,7 @@ export function SettingsRail({
   webSearchAvailable,
   webSearchUnavailableHint,
   webSearchChain,
+  agentSettings,
 }: SettingsRailProps) {
   const { t } = useI18n()
   // Anything the collapsed strip should own up to: a system prompt riding on
@@ -303,7 +313,14 @@ export function SettingsRail({
   // counts once it is moved off the Playground's own starting point.
   const reasoningTweaked = reasoning !== null
     && (reasoning.choice.effort !== DEFAULT_EFFORT || reasoning.choice.budgetOn)
-  const tweaked = section === 'chat' && (samplingActiveCount(sampling) > 0 || reasoningTweaked || systemPrompt.trim().length > 0 || webSearch)
+  const agentTweaked = !!agentSettings && (
+    agentSettings.value.maxSteps !== DEFAULT_MAX_STEPS
+    || !agentSettings.value.allowWeb
+    || agentSettings.value.cloudHelp !== 'ask'
+  )
+  const tweaked = section === 'agent'
+    ? agentTweaked
+    : (samplingActiveCount(sampling) > 0 || reasoningTweaked || systemPrompt.trim().length > 0 || webSearch)
 
   return (
     <div
@@ -350,9 +367,118 @@ export function SettingsRail({
           {localSettings}
 
           {section === 'agent' ? (
-            <p className="text-xs text-muted-foreground">
-              Model, routing, and work style are in the top-right switcher. Local model tuning appears above when a local model is installed.
-            </p>
+            <div className="space-y-5">
+              {agentSettings && (
+                <>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="agent-settings-max-steps" className="text-xs font-medium">
+                        Step limit
+                      </label>
+                      <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                        {agentSettings.value.maxSteps} steps
+                      </span>
+                    </div>
+                    <p className="text-[11px] leading-snug text-muted-foreground">
+                      Model calls per turn before pausing. Follow-ups get a fresh budget.
+                    </p>
+                    <div className="grid grid-cols-4 gap-1" role="group" aria-label="Step limit presets">
+                      {[25, 50, 100, 200].map(preset => {
+                        const active = agentSettings.value.maxSteps === preset
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => agentSettings.onChange({ ...agentSettings.value, maxSteps: preset })}
+                            className={`h-7 rounded-md border text-xs font-mono tabular-nums transition-colors ${
+                              active
+                                ? 'border-foreground bg-foreground text-background font-medium'
+                                : 'border-input bg-background text-muted-foreground hover:bg-muted/50 hover:text-foreground'
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        )
+                      })}
+                    </div>
+                    <input
+                      id="agent-settings-max-steps"
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      max={MAX_STEPS_CAP}
+                      step={1}
+                      value={agentSettings.value.maxSteps}
+                      onChange={e => agentSettings.onChange({
+                        ...agentSettings.value,
+                        maxSteps: clampMaxSteps(Number(e.target.value)),
+                      })}
+                      aria-label="Step limit"
+                      className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 font-mono text-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span id="agent-cloud-help-label" className="block text-xs font-medium">
+                      When stuck
+                    </span>
+                    <p className="text-[11px] leading-snug text-muted-foreground">
+                      What to do if the model hits a limit or gets stuck.
+                    </p>
+                    <Select
+                      value={agentSettings.value.cloudHelp}
+                      onValueChange={v => {
+                        if (v) agentSettings.onChange({ ...agentSettings.value, cloudHelp: v as CloudHelp })
+                      }}
+                    >
+                      <SelectTrigger
+                        aria-labelledby="agent-cloud-help-label"
+                        className="h-8 w-full px-3 hover:bg-muted/50"
+                      >
+                        <SelectValue>
+                          {(value: string) =>
+                            value === 'auto'
+                              ? 'Switch to cloud automatically'
+                              : value === 'off'
+                                ? 'Stay on current model'
+                                : 'Ask before switching to cloud'
+                          }
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent align="end" alignItemWithTrigger={false}>
+                        <SelectItem value="ask" label="Ask before switching to cloud">Ask before switching to cloud</SelectItem>
+                        <SelectItem value="auto" label="Switch to cloud automatically">Switch to cloud automatically</SelectItem>
+                        <SelectItem value="off" label="Stay on current model">Stay on current model</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="space-y-0.5">
+                      <span className="block text-xs font-medium">Web search</span>
+                      <p className="text-[11px] leading-snug text-muted-foreground">
+                        Let the agent search the web and fetch URLs during a run.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="agent-allow-web" className="flex-1 text-xs">
+                        Allow web search &amp; URL fetch
+                      </label>
+                      <Switch
+                        id="agent-allow-web"
+                        size="sm"
+                        checked={agentSettings.value.allowWeb}
+                        onCheckedChange={allowWeb => agentSettings.onChange({ ...agentSettings.value, allowWeb })}
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              <p className="border-t pt-3 text-[11px] leading-snug text-muted-foreground">
+                Model, routing, and work style are in the top-right switcher.
+              </p>
+            </div>
           ) : (
             <>
           {/* Which speech-to-text model the mic uses. Auto lets the router pick

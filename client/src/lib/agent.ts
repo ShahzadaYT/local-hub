@@ -5,12 +5,55 @@ export type RunStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'limit' | '
 
 /** When the chosen model hits a limit: ask to continue on a cloud model, just do it, or stop. */
 export type CloudHelp = 'ask' | 'auto' | 'off'
+export const DEFAULT_MAX_STEPS = 25
+export const MAX_STEPS_CAP = 200
 export const CLOUD_HELP_KEY = 'agent.cloudHelp'
+export const MAX_STEPS_KEY = 'agent.maxSteps'
+export const ALLOW_WEB_KEY = 'agent.allowWeb'
+
+export interface AgentRunSettings {
+  maxSteps: number
+  allowWeb: boolean
+  cloudHelp: CloudHelp
+}
+
+export function clampMaxSteps(n: number): number {
+  if (!Number.isFinite(n) || n < 1) return DEFAULT_MAX_STEPS
+  return Math.min(MAX_STEPS_CAP, Math.max(1, Math.floor(n)))
+}
+
 export function readCloudHelp(): CloudHelp {
   try {
     const v = localStorage.getItem(CLOUD_HELP_KEY)
     return v === 'auto' || v === 'off' ? v : 'ask'
   } catch { return 'ask' }
+}
+
+export function readMaxSteps(): number {
+  try {
+    const raw = localStorage.getItem(MAX_STEPS_KEY)
+    if (!raw) return DEFAULT_MAX_STEPS
+    return clampMaxSteps(Number(raw))
+  } catch { return DEFAULT_MAX_STEPS }
+}
+
+export function readAllowWeb(): boolean {
+  try {
+    const raw = localStorage.getItem(ALLOW_WEB_KEY)
+    return raw === 'false' ? false : true
+  } catch { return true }
+}
+
+export function readAgentSettings(): AgentRunSettings {
+  return { maxSteps: readMaxSteps(), allowWeb: readAllowWeb(), cloudHelp: readCloudHelp() }
+}
+
+export function writeAgentSettings(next: AgentRunSettings): void {
+  try {
+    localStorage.setItem(MAX_STEPS_KEY, String(clampMaxSteps(next.maxSteps)))
+    localStorage.setItem(ALLOW_WEB_KEY, String(next.allowWeb))
+    localStorage.setItem(CLOUD_HELP_KEY, next.cloudHelp)
+  } catch { /* the choice just will not persist */ }
 }
 
 export interface AgentStep {

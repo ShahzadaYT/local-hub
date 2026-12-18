@@ -20,7 +20,7 @@ const bodySchema = z.object({
   skills: z.array(z.string().max(60)).max(30).optional(),
   extensions: z.array(z.string().max(80)).max(20).optional(),
   allowWeb: z.boolean().optional(),
-  maxSteps: z.number().int().min(1).max(40).optional(),
+  maxSteps: z.number().int().min(1).max(200).optional(),
 }).strict();
 
 const withParams = (r: Recipe) => ({ ...r, params: extractParams(r.prompt) });

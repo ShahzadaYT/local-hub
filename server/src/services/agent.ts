@@ -108,7 +108,7 @@ export type ChatFn = (
 ) => Promise<ChatReply>;
 
 export const DEFAULT_MAX_STEPS = 25;
-export const HARD_MAX_STEPS = 60;
+export const HARD_MAX_STEPS = 200;
 /** Extra model calls a run gets when a cloud model takes it over. */
 const CLOUD_EXTRA_STEPS = 15;
 /** Failed tool calls in a row before the run counts as stuck. */

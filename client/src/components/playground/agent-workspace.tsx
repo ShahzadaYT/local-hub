@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { ConfirmButton } from '@/components/confirm-button'
 import { AgentPanel } from '@/components/playground/agent-panel'
 import { toast } from '@/lib/toast'
-import { deleteAgentThread, getAgentThread, listAgentThreads } from '@/lib/agent'
+import { deleteAgentThread, getAgentThread, listAgentThreads, type AgentRunSettings } from '@/lib/agent'
 
 // The Agent page: saved conversations on the left, the open one on the right.
 // The open conversation is remembered, so leaving the page or restarting the
@@ -14,7 +14,19 @@ import { deleteAgentThread, getAgentThread, listAgentThreads } from '@/lib/agent
 const KEY = 'agent.thread'
 const remember = (id: string | null) => { if (id) localStorage.setItem(KEY, id); else localStorage.removeItem(KEY) }
 
-export function AgentWorkspace({ model, mode, onSaved }: { model: string; mode: string; onSaved: () => void }) {
+export function AgentWorkspace({
+  model,
+  mode,
+  onSaved,
+  runSettings,
+  onRunSettingsChange,
+}: {
+  model: string
+  mode: string
+  onSaved: () => void
+  runSettings?: AgentRunSettings
+  onRunSettingsChange?: (next: AgentRunSettings) => void
+}) {
   const qc = useQueryClient()
   // `open` is what was asked for by a click (or remembered); a conversation that
   // starts inside the panel is only recorded, so the panel is not remounted under it.
@@ -63,7 +75,7 @@ export function AgentWorkspace({ model, mode, onSaved }: { model: string; mode: 
       <div className="flex min-w-0 flex-1 flex-col">
         {loading
           ? <p className="p-6 text-sm text-muted-foreground" role="status">Opening the conversation…</p>
-          : <AgentPanel key={open.n} model={model} mode={mode} onSaved={onSaved} initialRuns={open.id ? saved.data?.runs ?? [] : []} onThread={onThread} />}
+          : <AgentPanel key={open.n} model={model} mode={mode} onSaved={onSaved} initialRuns={open.id ? saved.data?.runs ?? [] : []} onThread={onThread} runSettings={runSettings} onRunSettingsChange={onRunSettingsChange} />}
       </div>
     </div>
   )
