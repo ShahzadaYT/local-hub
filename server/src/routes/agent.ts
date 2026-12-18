@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
@@ -6,6 +9,7 @@ import { defaultHubMode, pickLocalTarget, reviewCandidates } from '../services/h
 import { routePref } from '../services/route-pref.js';
 import { engineState, scanModelsCached } from '../services/engine.js';
 import { recoverFolders } from '../services/agent-sandbox.js';
+import { hubDataDir } from '../services/engine-install.js';
 import { loadExtensions, openEnabledExtensions, type AgentExtensions } from '../services/mcp-client.js';
 import { deleteThread, listThreads, reviveStored, threadRuns } from '../services/agent-store.js';
 import {
@@ -133,4 +137,53 @@ agentRouter.post('/runs/:id/stop', (req, res) => {
   if (!getRun(String(req.params.id))) return bad(res, 404, 'Run not found');
   stopRun(String(req.params.id));
   res.json({ success: true });
+});
+
+// Live updates: the panel opens one stream instead of fetching the whole run every 700 ms. Each event is a
+// step (id = step id), sent when it first appears and again whenever it changes; Last-Event-ID resumes from
+// that step. A "status" event carries the run's status and ends the stream once the run has finished.
+const FINAL = new Set(['done', 'stopped', 'limit', 'error']);
+agentRouter.get('/runs/:id/events', (req, res) => {
+  const id = String(req.params.id);
+  if (!getRun(id)) return bad(res, 404, 'Run not found');
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+  const from = Number(req.headers['last-event-id']) || 0;
+  const sent = new Map<number, string>();
+  let lastStatus = '';
+  const tick = () => {
+    const run = getRun(id);
+    if (!run) return end();
+    for (const st of run.steps) {
+      if (st.id < from) continue;
+      const json = JSON.stringify(st);
+      if (sent.get(st.id) !== json) { sent.set(st.id, json); res.write(`id: ${st.id}\nevent: step\ndata: ${json}\n\n`); }
+    }
+    const status = JSON.stringify({ status: run.status, modelCalls: run.modelCalls });
+    if (status !== lastStatus) { lastStatus = status; res.write(`event: status\ndata: ${status}\n\n`); }
+    if (FINAL.has(run.status)) end();
+  };
+  const timer = setInterval(tick, 300);
+  const end = () => { clearInterval(timer); res.end(); };
+  req.on('close', () => clearInterval(timer));
+  tick();
+});
+
+// Ratings from the person on a finished answer or step. Kept as lines in a file in the app's data folder
+// (ponytail: a file is enough until something needs to query it; then move it to a table).
+const feedbackSchema = z.object({
+  rating: z.enum(['up', 'down']),
+  stepId: z.number().int().optional(),
+  note: z.string().max(2000).optional(),
+}).strict();
+export const feedbackFile = () => path.join(!process.env.LOCALHUB_DATA_DIR && process.env.VITEST ? path.join(os.tmpdir(), 'localhub-vitest') : hubDataDir(), 'agent-feedback.jsonl');
+
+agentRouter.post('/runs/:id/feedback', (req, res) => {
+  const parsed = feedbackSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return bad(res, 400, 'Invalid feedback');
+  const run = getRun(String(req.params.id));
+  if (!run) return bad(res, 404, 'Run not found');
+  const file = feedbackFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, `${JSON.stringify({ at: Date.now(), runId: run.id, task: run.task, model: run.model ?? null, status: run.status, ...parsed.data })}\n`);
+  res.status(201).json({ success: true });
 });
