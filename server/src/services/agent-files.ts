@@ -20,9 +20,55 @@ export function applyEdit(abs: string, oldText: string, newText: string): string
   const fit = (s: string) => (crlf ? s.replace(/\r?\n/g, '\r\n') : s);
   const needle = text.includes(oldText) ? oldText : fit(oldText);
   const first = text.indexOf(needle);
-  if (first < 0) throw new EditError('old_text was not found in the file. Read the file again and copy the lines exactly, including indentation.');
+  if (first < 0) {
+    // Weak models often get indentation wrong. A unique match ignoring leading and trailing spaces is the same edit.
+    const loose = looseMatch(text, oldText);
+    if (loose === 'many') throw new EditError('old_text appears more than once. Include a few more surrounding lines so it is unique.');
+    if (loose) return text.slice(0, loose.start) + newText + text.slice(loose.end);
+    throw new EditError(`old_text was not found in the file. Read the file again and copy the lines exactly, including indentation.${closest(text, oldText)}`);
+  }
   if (text.indexOf(needle, first + 1) >= 0) throw new EditError('old_text appears more than once. Include a few more surrounding lines so it is unique.');
   return text.slice(0, first) + (needle === oldText ? newText : fit(newText)) + text.slice(first + needle.length);
+}
+
+const trimEnds = (s: string) => s.trim();
+
+/** Character range of the one run of lines equal to `oldText`'s lines once each is trimmed; 'many' if several. */
+function looseMatch(text: string, oldText: string): { start: number; end: number } | 'many' | null {
+  const want = oldText.split(/\r?\n/).map(trimEnds);
+  while (want.length > 0 && want[0] === '') want.shift();
+  while (want.length > 0 && want[want.length - 1] === '') want.pop();
+  if (want.length === 0) return null;
+  const lines = text.split('\n');
+  const starts: number[] = [];
+  let at = 0;
+  for (const l of lines) { starts.push(at); at += l.length + 1; }
+  const hits: number[] = [];
+  for (let i = 0; i + want.length <= lines.length; i++) {
+    if (want.every((w, k) => trimEnds(lines[i + k]!) === w)) hits.push(i);
+  }
+  if (hits.length > 1) return 'many';
+  if (hits.length === 0) return null;
+  const i = hits[0]!;
+  const last = lines[i + want.length - 1]!;
+  return { start: starts[i]! + (lines[i]!.length - lines[i]!.trimStart().length), end: starts[i + want.length - 1]! + last.replace(/\r$/, '').trimEnd().length };
+}
+
+/** When nothing matches, show the nearest lines (by the first line of old_text) with numbers, so the model can copy them. */
+function closest(text: string, oldText: string): string {
+  const first = oldText.split(/\r?\n/).map(trimEnds).find(l => l.length > 0);
+  if (!first) return '';
+  const lines = text.split(/\r?\n/);
+  let best = -1, score = 0;
+  const words = new Set(first.split(/\W+/).filter(w => w.length > 1));
+  lines.forEach((l, i) => {
+    const ws = l.split(/\W+/).filter(w => w.length > 1);
+    const n = ws.filter(w => words.has(w)).length;
+    if (n > score) { score = n; best = i; }
+  });
+  if (best < 0) return '';
+  const from = Math.max(0, best - 1), to = Math.min(lines.length, best + 4);
+  return `\nClosest lines in the file:\n${lines.slice(from, to).map((l, i) => `${from + i + 1}\t${l}`).join('\n')}`;
 }
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', 'dist', 'build', '.next']);

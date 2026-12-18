@@ -30,6 +30,18 @@ async function until(run: AgentRun, pred: (r: AgentRun) => boolean) {
 }
 const waitingStep = (r: AgentRun) => r.steps.find(s => s.status === 'pending');
 
+describe('read_file ranges', () => {
+  it('returns numbered lines for a range and for a big file', async () => {
+    fs.writeFileSync(path.join(dir, 'big.txt'), Array.from({ length: 1000 }, (_, i) => `row ${i + 1} ${"x".repeat(30)}`).join('\n'));
+    const run = startRun({ task: 't', folder: dir }, script([call('read_file', { path: 'big.txt', offset: 10, limit: 2 }), call('read_file', { path: 'big.txt' }), say('fin')]));
+    await until(run, r => r.status === 'done');
+    const [a, b] = run.steps.filter(s => s.tool === 'read_file').map(s => s.result!);
+    expect(a).toBe(`10\trow 10 ${"x".repeat(30)}\n11\trow 11 ${"x".repeat(30)}\n[lines 10-11 of 1000; read_file with offset 12 for more]`);
+    expect(b).toMatch(/\[lines 1-\d+ of 1000; read_file with offset \d+ for more\]/);
+    expect(b.length).toBeLessThan(8000);
+  });
+});
+
 describe('agent loop', () => {
   it('creates a file and runs a command, each only after approval', async () => {
     const testCmd = `node -e "process.exit(require('fs').readFileSync('hello.txt','utf8')==='hi'?0:1)"`;

@@ -108,6 +108,9 @@ const CLOUD_EXTRA_STEPS = 15;
 /** Failed tool calls in a row before the run counts as stuck. */
 const STUCK_AFTER = 3;
 const MAX_READ = 64 * 1024;
+/** Files up to this many characters come back whole; bigger ones come back as numbered lines. */
+const READ_WHOLE = 16_000;
+const READ_LINES = 300;
 const MAX_WRITE = 1024 * 1024;
 const MAX_OUT = 8000;
 const CMD_TIMEOUT_MS = 60_000;
@@ -151,8 +154,8 @@ const TOOL_DEFS = {
     parameters: { type: 'object', properties: { path: { type: 'string', description: 'Relative path, default "."' } } },
   },
   read_file: {
-    description: 'Read a text file inside the working folder.',
-    parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+    description: 'Read a text file inside the working folder. Big files come back in parts with line numbers; pass offset and limit to read a range.',
+    parameters: { type: 'object', properties: { path: { type: 'string' }, offset: { type: 'number', description: 'First line to read (1-based)' }, limit: { type: 'number', description: 'How many lines' } }, required: ['path'] },
   },
   search_files: {
     description: 'Search all files in the working folder for a word or phrase (names and contents). Returns file:line: text. Use this to find things before reading files.',
@@ -342,7 +345,20 @@ async function executeTool(run: AgentRun, name: string, args: Record<string, unk
       const buf = Buffer.alloc(Math.min(stat.size, MAX_READ));
       const fd = fs.openSync(file, 'r');
       try { fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); }
-      return buf.toString('utf8') + (stat.size > MAX_READ ? `\n…[truncated, file is ${stat.size} bytes]` : '');
+      const text = buf.toString('utf8');
+      const cut = stat.size > MAX_READ ? `\n…[truncated, file is ${stat.size} bytes]` : '';
+      const offset = Number(args.offset), limit = Number(args.limit);
+      if (!(offset >= 1) && !(limit >= 1) && text.length <= READ_WHOLE) return text + cut;
+      // A range, or a big file: numbered lines, so the model can ask for the next part or edit by line.
+      const lines = text.split('\n');
+      const from = offset >= 1 ? Math.floor(offset) : 1;
+      const count = limit >= 1 ? Math.min(Math.floor(limit), 2000) : READ_LINES;
+      // Tool output is clipped at MAX_OUT; stop short of it so the "more" note is never cut off.
+      const part: string[] = [];
+      let used = 0;
+      for (const l of lines.slice(from - 1, from - 1 + count)) { used += l.length + 8; if (used > MAX_OUT - 400 && part.length > 0) break; part.push(l); }
+      const end = from - 1 + part.length;
+      return `${part.map((l, i) => `${from + i}\t${l.replace(/\r$/, '')}`).join('\n')}\n[lines ${from}-${end} of ${lines.length}${end < lines.length ? `; read_file with offset ${end + 1} for more` : ''}]${cut}`;
     }
     case 'write_file': {
       const file = safePath(run.folder, str('path'));
