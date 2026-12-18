@@ -386,6 +386,13 @@ export default function FallbackPage() {
   // waits for Save, so a stray click cannot rewrite the whole chain at once.
   const visibleMemberIds = visibleGroups.flatMap(g => g.members.map(m => m.modelDbId))
   const visibleEnabledCount = visibleGroups.filter(g => g.members.some(m => m.enabled)).length
+  const unavailableIds = new Set(configured.filter(e => e.enabled && e.probeStatus === 'unavailable').map(e => e.modelDbId))
+
+  function handleDisableUnavailable() {
+    if (unavailableIds.size === 0) return
+    setLocalEntries(allEntries.map(e => (unavailableIds.has(e.modelDbId) ? { ...e, enabled: false } : e)))
+    toast.success(`Disabled ${unavailableIds.size} unavailable model${unavailableIds.size === 1 ? '' : 's'} — click Save changes to apply.`)
+  }
 
   function handleBulkToggle(enabled: boolean) {
     const ids = new Set(visibleMemberIds)
@@ -729,6 +736,11 @@ export default function FallbackPage() {
                 >
                   {testModelsMutation.isPending ? 'Testing…' : 'Test models'}
                 </Button>
+                {unavailableIds.size > 0 && (
+                  <Button variant="outline" size="sm" onClick={handleDisableUnavailable}>
+                    Disable unavailable ({unavailableIds.size})
+                  </Button>
+                )}
               </div>
             </div>
 

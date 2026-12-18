@@ -30,7 +30,7 @@
 import { getModelEgress } from './model-egress.js';
 import type { Scheduler } from '../lib/scheduler.js';
 import type { Db } from '../db/types.js';
-import { getDb } from '../db/index.js';
+import { getDb, getSetting } from '../db/index.js';
 import { resolveProvider } from '../providers/index.js';
 import { decrypt } from '../lib/crypto.js';
 import { decryptProxyUrl } from '../lib/key-proxy.js';
@@ -348,7 +348,9 @@ let cancelProbeJob: (() => void) | null = null;
 
 export function startModelProbe(scheduler: Scheduler): void {
   if (cancelProbeJob) return;
-  if (process.env.MODEL_PROBE_ENABLED !== '1') return;
+  let dbAuto = false;
+  try { dbAuto = getSetting('model_probe_auto') === '1'; } catch { /* db not initialized yet */ }
+  if (process.env.MODEL_PROBE_ENABLED !== '1' && !dbAuto) return;
   console.log(`[ModelProbe] starting proactive model probes (every ${MODEL_PROBE_INTERVAL_MS / 60_000}m, max ${getMaxProbesPerPass()}/pass)`);
   cancelProbeJob = scheduler.every(
     MODEL_PROBE_INTERVAL_MS,

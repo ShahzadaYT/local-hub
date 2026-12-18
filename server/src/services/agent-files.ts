@@ -107,6 +107,50 @@ export async function searchFiles(dir: string, query: string): Promise<string> {
   return hits.join('\n') + (cut || hits.length >= MAX_HITS ? '\n…[more matches not shown; search for something more specific]' : '');
 }
 
+const CODE_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.rs', '.java', '.cs', '.cpp', '.c', '.h']);
+const SYMBOL_RE = /^\s*(?:export\s+(?:default\s+)?(?:async\s+)?(?:function|class|interface|type|enum|const)\s+\w+|(?:async\s+)?(?:function|class)\s+\w+|def\s+\w+|func\s+(?:\([^)]*\)\s*)?\w+|pub\s+(?:async\s+)?(?:fn|struct|enum|trait)\s+\w+)/;
+
+/** Compact map of files and top-level symbols in `dir` so small models orient in one step. */
+export async function repoMap(dir: string, maxFiles = 200): Promise<string> {
+  const out: string[] = [];
+  let files = 0;
+  let totalChars = 0;
+  const walk = async (d: string): Promise<void> => {
+    let entries: fs.Dirent[];
+    try { entries = await fs.promises.readdir(d, { withFileTypes: true }); } catch { return; }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const e of entries) {
+      if (files >= maxFiles || totalChars >= 10_000) return;
+      const full = path.join(d, e.name);
+      if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) await walk(full); continue; }
+      if (!e.isFile()) continue;
+      files++;
+      const rel = path.relative(dir, full).split(path.sep).join('/');
+      const block = [rel];
+      if (CODE_EXTS.has(path.extname(e.name).toLowerCase())) {
+        try {
+          if ((await fs.promises.stat(full)).size <= 64 * 1024) {
+            const text = await fs.promises.readFile(full, 'utf8');
+            let syms = 0;
+            for (const line of text.split(/\r?\n/)) {
+              if (syms >= 15) break;
+              if (SYMBOL_RE.test(line)) {
+                block.push(`  ${line.trim().slice(0, 100)}`);
+                syms++;
+              }
+            }
+          }
+        } catch { /* unreadable file */ }
+      }
+      const chunk = block.join('\n');
+      totalChars += chunk.length + 1;
+      out.push(chunk);
+    }
+  };
+  await walk(dir);
+  return out.length > 0 ? out.join('\n') : '(empty folder)';
+}
+
 // ── undo ────────────────────────────────────────────────────────────────────
 
 interface Change { path: string; before: string | null; after: string }

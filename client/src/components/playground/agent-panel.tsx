@@ -144,7 +144,7 @@ function StepRow({ step }: { step: AgentStep }) {
     return (
       <li className={`text-xs ${bad ? 'text-foreground' : 'text-muted-foreground'}`}>
         {step.result && step.status !== 'denied' ? (
-          <details className="group">
+          <details open={step.status === 'approved'} className="group">
             <summary className="flex min-h-7 cursor-pointer list-none items-center rounded-md px-2 hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{label}</summary>
             <pre className="ms-7 mt-1 max-h-40 overflow-auto rounded-lg bg-muted p-2 font-mono text-xs whitespace-pre-wrap break-all">{step.result}</pre>
           </details>

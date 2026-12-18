@@ -56,7 +56,7 @@ export function McpSection({ origin }: { origin: string }) {
       <label className="flex items-start justify-between gap-6">
         <span className="min-w-0">
           <span className="block text-sm font-medium">Use Tandemind from Claude, Antigravity &amp; ChatGPT (MCP)</span>
-          <span className="mt-0.5 block text-xs text-muted-foreground text-pretty">They get three tools: ask the model on your PC, ask a free cloud model, and get a second opinion on their work. They cannot change your settings or touch your files.</span>
+          <span className="mt-0.5 block text-xs text-muted-foreground text-pretty">They get tools to ask your PC model, ask a free cloud model, get a second opinion, or delegate folder tasks (delegate_task) to Tandemind Agent.</span>
         </span>
         <Switch aria-label="Turn on MCP" checked={on} disabled={!data || toggle.isPending} onCheckedChange={v => toggle.mutate(v)} />
       </label>

@@ -12,6 +12,8 @@ import { getCacheStats, clearCache } from '../services/cache.js';
 import { getCompressionStats } from '../services/compression/stats.js';
 import { getQuotaOutlook } from '../services/quota-outlook.js';
 import { sanitizeProviderErrorMessage } from '../lib/error-redaction.js';
+import { launchRun } from './agent.js';
+import { getRun } from '../services/agent.js';
 import { z } from 'zod';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -686,6 +688,68 @@ const TOOLS: Record<string, McpTool> = {
     annotations: READ_ONLY_LOCAL,
     run: () => quotaOutlook(),
   },
+  delegate_task: {
+    title: 'Delegate a project task to Tandemind Agent',
+    description: 'Hand off a coding or setup job in a local folder to Tandemind\'s built-in agent (supports repo_map, file edits, and protected commands with user approval). Returns a run_id; call agent_run_status to check progress.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: { type: 'string', description: 'What the agent should do in the folder' },
+        folder: { type: 'string', description: 'Absolute path to the working folder' },
+        mode: { type: 'string', enum: ['private', 'cloud', 'draft-review', 'escalate'], description: 'Optional routing mode' },
+        model: { type: 'string', description: 'Optional model id (default auto)' },
+        max_steps: { type: 'number', description: 'Optional max steps (1-40)' },
+        allow_web: { type: 'boolean', description: 'Allow web_search / fetch_url (default true)' },
+      },
+      required: ['task', 'folder'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    run: (args, req) => {
+      const task = typeof args.task === 'string' ? args.task.trim() : '';
+      const folder = typeof args.folder === 'string' ? args.folder.trim() : '';
+      if (!task || !folder) throw new Error('task and folder are required');
+      const run = launchRun(req.socket.localPort!, {
+        task,
+        folder,
+        ...(typeof args.mode === 'string' ? { mode: args.mode } : {}),
+        ...(typeof args.model === 'string' ? { model: args.model } : {}),
+        ...(typeof args.max_steps === 'number' ? { maxSteps: Math.min(40, Math.max(1, Math.floor(args.max_steps))) } : {}),
+        allowWeb: args.allow_web !== false,
+      }, { save: true });
+      return {
+        run_id: run.id,
+        status: run.status,
+        folder: run.folder,
+        message: 'Delegated to Tandemind agent. Guarded steps wait for user approval in Tandemind; call agent_run_status to monitor progress.',
+      };
+    },
+  },
+  agent_run_status: {
+    title: 'Check delegated Tandemind Agent run status',
+    description: 'Check progress, changed files, approval state, and final answer of a delegated agent run.',
+    inputSchema: {
+      type: 'object',
+      properties: { run_id: { type: 'string', description: 'The run_id returned by delegate_task' } },
+      required: ['run_id'],
+    },
+    annotations: READ_ONLY_LOCAL,
+    run: (args) => {
+      const id = typeof args.run_id === 'string' ? args.run_id.trim() : '';
+      const run = id ? getRun(id) : undefined;
+      if (!run) throw new Error('Run not found');
+      const finalStep = [...run.steps].reverse().find(s => s.kind === 'final');
+      return {
+        run_id: run.id,
+        status: run.status,
+        model_calls: run.modelCalls,
+        max_steps: run.maxSteps,
+        changed: run.changed ?? [],
+        waiting_for_approval: run.status === 'waiting',
+        final_answer: finalStep?.text ?? null,
+        recent_steps: run.steps.slice(-5).map(s => ({ id: s.id, kind: s.kind, tool: s.tool, status: s.status })),
+      };
+    },
+  },
 };
 
 // ── JSON-RPC dispatch ────────────────────────────────────────────────────
@@ -708,8 +772,8 @@ async function dispatchRpc(msg: JsonRpcRequest, id: number | string | null, req:
       return rpcResult(id, {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'tandemind', version: '1.2.0' },
-        instructions: "Tandemind gives you models on the user's own PC and free cloud models. Use ask_local for work that should stay on their computer, ask_cloud for a free cloud model, and second_opinion to have another model check an answer or a piece of work. web_search searches the web. The remaining tools are for choosing a specific model or diagnosing problems.",
+        serverInfo: { name: 'tandemind', version: '1.3.1' },
+        instructions: "Tandemind gives you models on the user's own PC and free cloud models. Use ask_local for work that should stay on their computer, ask_cloud for a free cloud model, second_opinion to check an answer, and delegate_task / agent_run_status to hand off folder work to Tandemind's built-in agent.",
       });
     }
     case 'ping':

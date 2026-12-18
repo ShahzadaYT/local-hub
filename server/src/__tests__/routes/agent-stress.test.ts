@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Express } from 'express';
 import { createApp } from '../../app.js';
-import { initDb } from '../../db/index.js';
+import { getUnifiedApiKey, initDb, setSetting } from '../../db/index.js';
 import { mintDashboardToken } from '../helpers/auth.js';
 import { setAgentChatForTests } from '../../routes/agent.js';
 import { runHubMode } from '../../services/hub-modes.js';
@@ -123,5 +123,30 @@ describe('agent & probe stress tests', () => {
     });
     expect(out.text).toBe('from cloud');
     expect(out.steps).toEqual(['local-unavailable', 'cloud']);
+  });
+
+  it('delegates a task via MCP delegate_task and checks it via agent_run_status', async () => {
+    setSetting('enable_mcp', '1');
+    setAgentChatForTests(async () => ({ content: 'delegated done', toolCalls: [], model: 'fake' }));
+    const mcpKey = getUnifiedApiKey();
+    const del = await request(app, 'POST', '/mcp', {
+      token: mcpKey,
+      body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'delegate_task', arguments: { task: 'inspect repo', folder: dir } } },
+    });
+    expect(del.status).toBe(200);
+    const runId = del.body?.result?.structuredContent?.run_id;
+    expect(typeof runId).toBe('string');
+    let st: any;
+    for (let i = 0; i < 100; i++) {
+      const r = await request(app, 'POST', '/mcp', {
+        token: mcpKey,
+        body: { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'agent_run_status', arguments: { run_id: runId } } },
+      });
+      st = r.body?.result?.structuredContent;
+      if (st?.status === 'done') break;
+      await new Promise(r => setTimeout(r, 20));
+    }
+    expect(st.status).toBe('done');
+    expect(st.final_answer).toBe('delegated done');
   });
 });

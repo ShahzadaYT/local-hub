@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { applyEdit, searchFiles } from '../../services/agent-files.js';
+import { applyEdit, repoMap, searchFiles } from '../../services/agent-files.js';
 import { announcesMoreWork, answerApproval, fitMessages, startRun, stopRun, undoRunChanges, type AgentRun, type ChatFn, type ChatReply } from '../../services/agent.js';
 
 let dir: string;
@@ -60,6 +60,16 @@ describe('search_files', () => {
     expect(await searchFiles(dir, 'vat_rate')).toBe('src/prices.py:2: VAT_RATE = 20');
     expect(await searchFiles(dir, 'prices')).toContain('src/prices.py  (file name matches)');
     expect(await searchFiles(dir, 'nothing-here')).toContain('No matches');
+  });
+  it('repoMap extracts file paths and top-level symbols while skipping node_modules', async () => {
+    fs.mkdirSync(path.join(dir, 'src')); fs.mkdirSync(path.join(dir, 'node_modules'));
+    fs.writeFileSync(path.join(dir, 'src', 'app.ts'), 'export function startServer(port: number) {}\nexport class Engine {}\n');
+    fs.writeFileSync(path.join(dir, 'node_modules', 'dep.ts'), 'export function ignored() {}\n');
+    const map = await repoMap(dir);
+    expect(map).toContain('src/app.ts');
+    expect(map).toContain('export function startServer');
+    expect(map).toContain('export class Engine');
+    expect(map).not.toContain('ignored');
   });
 });
 

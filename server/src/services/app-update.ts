@@ -8,8 +8,8 @@ import { createHash } from 'node:crypto';
 // Nothing is checked or downloaded until a button is pressed.
 // Releases are tagged v<version>-r<N>. Raise BUILD when cutting a release.
 
-export const BUILD = 29;
-const APP_VERSION = '1.3.0';
+export const BUILD = 30;
+const APP_VERSION = '1.3.1';
 const REPO = 'ShahzadaYT/tandemind';
 
 // Once the repository is public this needs nothing on the PC: GitHub's releases API
