@@ -45,6 +45,7 @@ function question(step: AgentStep): string {
   switch (step.tool) {
     case 'run_command': return 'Run this command?'
     case 'edit_file': return `Change ${String(a.path ?? '?')}?`
+    case 'edit_lines': return `Change lines ${String(a.start_line ?? '?')}-${String(a.end_line ?? '?')} in ${String(a.path ?? '?')}?`
     case 'web_search': return 'Search the web for this?'
     case 'fetch_url': return 'Open this web page?'
     case 'use_cloud': return 'Let a cloud model finish this?'
@@ -89,6 +90,11 @@ function ApprovalCard({ step, onAnswer, busy }: { step: AgentStep; onAnswer: (ok
           <p className="mt-2 text-[11px] font-medium text-muted-foreground">After</p>
           <pre className={`${codeBox} mt-1 bg-primary/10`}>{String(a.new_text ?? '') || '(these lines are removed)'}</pre>
         </>
+      ) : tool === 'edit_lines' ? (
+        <>
+          <p className="mt-3 text-[11px] font-medium text-muted-foreground">Lines {String(a.start_line ?? '?')}–{String(a.end_line ?? '?')}</p>
+          <pre className={`${codeBox} mt-1 bg-primary/10`}>{String(a.new_text ?? '') || '(these lines are removed)'}</pre>
+        </>
       ) : (
         <pre className={`${codeBox} bg-muted`}>
           {tool.startsWith('ext_') ? JSON.stringify(a, null, 2) : String(a.command ?? a.query ?? a.url ?? a.content ?? '')}
@@ -111,8 +117,8 @@ function ApprovalCard({ step, onAnswer, busy }: { step: AgentStep; onAnswer: (ok
 }
 
 const TOOL_ICON: Record<string, LucideIcon> = {
-  list_folder: FolderOpen, read_file: FileText, read_skill_file: Sparkles, search_files: Search,
-  edit_file: Pencil, write_file: Pencil, run_command: SquareTerminal, web_search: Globe, fetch_url: Globe, use_cloud: Cloud, send_to_cloud: Cloud,
+  list_folder: FolderOpen, read_file: FileText, read_skill_file: Sparkles, search_files: Search, repo_map: FolderTree,
+  edit_file: Pencil, edit_lines: Pencil, write_file: Pencil, run_command: SquareTerminal, web_search: Globe, fetch_url: Globe, use_cloud: Cloud, send_to_cloud: Cloud,
 }
 
 function CopyButton({ text }: { text: string }) {

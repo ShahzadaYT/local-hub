@@ -2,8 +2,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { applyEdit, repoMap, searchFiles } from '../../services/agent-files.js';
-import { announcesMoreWork, answerApproval, fitMessages, startRun, stopRun, undoRunChanges, type AgentRun, type ChatFn, type ChatReply } from '../../services/agent.js';
+import { applyEdit, applyLineEdit, repoMap, searchFiles } from '../../services/agent-files.js';
+import { announcesMoreWork, answerApproval, fitMessages, splitSubtasks, startRun, stopRun, undoRunChanges, withScratchpad, type AgentRun, type ChatFn, type ChatReply } from '../../services/agent.js';
 
 let dir: string;
 beforeEach(() => { dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-power-'))); });
@@ -70,6 +70,33 @@ describe('search_files', () => {
     expect(map).toContain('export function startServer');
     expect(map).toContain('export class Engine');
     expect(map).not.toContain('ignored');
+  });
+  it('applyLineEdit replaces line ranges, preserves CRLF, and rejects out-of-range lines', () => {
+    const f = path.join(dir, 'lines.txt');
+    fs.writeFileSync(f, 'a\r\nb\r\nc\r\nd');
+    expect(applyLineEdit(f, 2, 3, 'X\nY')).toBe('a\r\nX\r\nY\r\nd');
+    expect(() => applyLineEdit(f, 2, 10, 'Z')).toThrow(/past the end/);
+  });
+  it('withScratchpad injects pinned goal and recent steps once cut > 2', () => {
+    const run = {
+      id: '1', task: 'Refactor auth', folder: dir, status: 'running', maxSteps: 25, modelCalls: 5,
+      allowWeb: false, extensionTools: [], skills: [], createdAt: 0, changed: ['auth.ts'],
+      steps: [
+        { id: 1, kind: 'tool', at: 1, tool: 'repo_map', args: {}, status: 'done' },
+        { id: 2, kind: 'tool', at: 2, tool: 'read_file', args: { path: 'auth.ts' }, status: 'done' },
+        { id: 3, kind: 'tool', at: 3, tool: 'edit_lines', args: { path: 'auth.ts' }, status: 'done' },
+        { id: 4, kind: 'model', at: 4, text: 'next' },
+      ],
+    } as AgentRun;
+    const out = withScratchpad(run, [{ role: 'system', content: 'sys' }, { role: 'user', content: 'go' }], 3);
+    expect(out).toHaveLength(3);
+    expect(out[1]!.content).toContain('[Progress Scratchpad]');
+    expect(out[1]!.content).toContain('auth.ts');
+  });
+  it('splitSubtasks detects multiple GitHub URLs and numbered lists', () => {
+    expect(splitSubtasks('install https://github.com/a/b and https://github.com/c/d')).toEqual(['https://github.com/a/b', 'https://github.com/c/d']);
+    expect(splitSubtasks('1. First task\n2. Second task')).toEqual(['1. First task', '2. Second task']);
+    expect(splitSubtasks('single task')).toEqual([]);
   });
 });
 

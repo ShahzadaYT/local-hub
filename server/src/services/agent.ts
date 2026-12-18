@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import type { AgentExtensions } from './mcp-client.js';
 import { runSearch } from './search.js';
 import { projectPrompt } from './projects.js';
-import { applyEdit, repoMap, searchFiles, undoRun as undoFiles, writeTracked } from './agent-files.js';
+import { applyEdit, applyLineEdit, repoMap, searchFiles, undoRun as undoFiles, writeTracked } from './agent-files.js';
 import { loadRun, saveRun } from './agent-store.js';
 import { canProtect, protect } from './agent-sandbox.js';
 import { detectCheck, readCheckResult } from './agent-checks.js';
@@ -185,6 +185,10 @@ const TOOL_DEFS = {
     description: 'Change part of an existing file: replaces old_text (copied exactly from the file, unique in it) with new_text. Prefer this to write_file for any change to a file that exists. The person must approve it.',
     parameters: { type: 'object', properties: { path: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' } }, required: ['path', 'old_text', 'new_text'] },
   },
+  edit_lines: {
+    description: 'Replace a 1-based inclusive line range (start_line..end_line from read_file) in an existing file with new_text. Easier than edit_file when replacing a block by line numbers. The person must approve it.',
+    parameters: { type: 'object', properties: { path: { type: 'string' }, start_line: { type: 'number' }, end_line: { type: 'number' }, new_text: { type: 'string' } }, required: ['path', 'start_line', 'end_line', 'new_text'] },
+  },
   write_file: {
     description: 'Create a new text file (or replace a whole file) inside the working folder. The person must approve it.',
     parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },
@@ -242,8 +246,8 @@ function reviewRequest(run: AgentRun, answer: string): ChatMessage[] {
 }
 const WEB_TOOLS: ReadonlySet<string> = new Set(['web_search', 'fetch_url']);
 /** Tools whose result can contain something private from this PC. */
-const readsThisPc = (tool?: string) => !!tool && (['list_folder', 'read_file', 'search_files', 'repo_map', 'edit_file', 'run_command', 'read_skill_file'].includes(tool) || tool.startsWith('ext_'));
-const NEEDS_APPROVAL: ReadonlySet<string> = new Set(['write_file', 'edit_file', 'run_command']);
+const readsThisPc = (tool?: string) => !!tool && (['list_folder', 'read_file', 'search_files', 'repo_map', 'edit_file', 'edit_lines', 'run_command', 'read_skill_file'].includes(tool) || tool.startsWith('ext_'));
+const NEEDS_APPROVAL: ReadonlySet<string> = new Set(['write_file', 'edit_file', 'edit_lines', 'run_command']);
 const needsApproval = (tool: string) => NEEDS_APPROVAL.has(tool) || tool.startsWith('ext_');
 
 export function toolList(allowWeb: boolean, hasSkills = false): ToolName[] {
@@ -408,6 +412,13 @@ async function executeTool(run: AgentRun, name: string, args: Record<string, unk
       writeTracked(run.id, run.folder, file, next);
       noteChange(run, file);
       return `Edited ${path.relative(run.folder, file)}`;
+    }
+    case 'edit_lines': {
+      const file = safePath(run.folder, str('path'));
+      const next = applyLineEdit(file, Number(args.start_line), Number(args.end_line), str('new_text'));
+      writeTracked(run.id, run.folder, file, next);
+      noteChange(run, file);
+      return `Edited lines ${Number(args.start_line)}-${Number(args.end_line)} of ${path.relative(run.folder, file)}`;
     }
     case 'search_files': {
       const query = str('query').trim();
@@ -603,6 +614,26 @@ export function fitMessages(messages: ChatMessage[], budget = 48_000, memo: { cu
   return out;
 }
 
+/** Keep a pinned progress scratchpad in front of small models once older turns start getting shortened. */
+export function withScratchpad(run: AgentRun, messages: ChatMessage[], cut: number): ChatMessage[] {
+  if (cut <= 2 || run.steps.length < 4 || messages.length < 2) return messages;
+  const recent = run.steps
+    .filter(s => s.kind === 'tool' && (s.status === 'done' || s.status === 'failed'))
+    .slice(-8)
+    .map(s => `- ${s.tool}(${JSON.stringify(s.args ?? {}).slice(0, 80)}) -> ${s.status}`);
+  const changed = run.changed?.length ? run.changed.slice(0, 12).join(', ') : '(none yet)';
+  const pad = `[Progress Scratchpad]\nGoal: ${run.task.slice(0, 300)}\nChanged files: ${changed}\nRecent steps:\n${recent.join('\n') || '(none)'}`;
+  return [messages[0]!, { role: 'system', content: pad }, ...messages.slice(1)];
+}
+
+/** Detect multi-repo URLs or multi-item lists so the agent tackles one item at a time. */
+export function splitSubtasks(task: string): string[] {
+  const urls = [...new Set(task.match(/https?:\/\/github\.com\/[^\s,]+/gi) ?? [])];
+  if (urls.length >= 2) return urls;
+  const bullets = task.split(/\r?\n/).map(l => l.trim()).filter(l => /^(?:\d+[.)]|[-*])\s+\S/.test(l));
+  return bullets.length >= 2 ? bullets : [];
+}
+
 /** Characters taken by a message's tool-call arguments (write_file content can be up to 1 MB). */
 const callSize = (m: ChatMessage) => (m.tool_calls ?? []).reduce<number>((t, c) => t + String((c as any)?.function?.arguments ?? '').length, 0);
 
@@ -749,7 +780,24 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
       for (const err of exts.errors) addStep(run, { kind: 'error', text: `Extension not available: ${err}` });
     }
     if (signal.aborted) throw new DOMException('stopped', 'AbortError');
-    const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt(run, exts, skills) }, ...prior, { role: 'user', content: run.task }];
+    const subtasks = splitSubtasks(run.task);
+    const taskContent = subtasks.length >= 2
+      ? `${run.task}\n\n[Work through these ${subtasks.length} items one at a time; finish and verify one before starting the next.]`
+      : run.task;
+    const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt(run, exts, skills) }, ...prior, { role: 'user', content: taskContent }];
+    if ((run.mode === 'escalate' || run.mode === 'draft-review') && !isPrivate() && cloudReady() && run.task.length >= 40) {
+      try {
+        const planReply = await chat([
+          { role: 'system', content: 'Write a concise 3-6 step execution checklist for this task. No code, no filler, numbered lines only.' },
+          { role: 'user', content: run.task },
+        ], [], { mode: 'cloud', signal });
+        const planText = (planReply.content ?? '').trim();
+        if (planText) {
+          addStep(run, { kind: 'model', text: `Plan:\n${planText}`, model: planReply.model });
+          messages.push({ role: 'user', content: `Follow this step-by-step plan:\n${planText}` });
+        }
+      } catch (e) { if (signal.aborted) throw e; }
+    }
     const fit = { cut: 0 };
     if (!run.checkpoint) { const base = await checkpoint(run.folder, `before: ${run.task}`); if (base) run.checkpoint = { base, last: base }; }
     /** After a command ran: snapshot, so Undo can put back what it changed. */
@@ -781,7 +829,7 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
       run.modelCalls++;
       let reply: ChatReply;
       try {
-        reply = await callModel(fitMessages(messages, historyBudget(routing.contextTokens?.()), fit), tools);
+        reply = await callModel(withScratchpad(run, fitMessages(messages, historyBudget(routing.contextTokens?.()), fit), fit.cut), tools);
       } catch (e) {
         if (signal.aborted) throw e;
         if (e instanceof SendDeclined) {
@@ -882,6 +930,10 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
       let invalid: string | null = repeats >= REPEAT_LIMIT ? `You have made this exact ${call.name} call ${repeats} times in a row and it did not move the job forward. Do something different: read another file, search for something else, change your approach, or give your final answer.` : null;
       if (!invalid && call.name === 'edit_file') {
         try { applyEdit(safePath(run.folder, String(call.args.path ?? '')), String(call.args.old_text ?? ''), String(call.args.new_text ?? '')); }
+        catch (e) { invalid = e instanceof Error ? e.message : String(e); }
+      }
+      if (!invalid && call.name === 'edit_lines') {
+        try { applyLineEdit(safePath(run.folder, String(call.args.path ?? '')), Number(call.args.start_line), Number(call.args.end_line), String(call.args.new_text ?? '')); }
         catch (e) { invalid = e instanceof Error ? e.message : String(e); }
       }
       const needs = !invalid && !run.sessionApproved && (needsApproval(call.name)

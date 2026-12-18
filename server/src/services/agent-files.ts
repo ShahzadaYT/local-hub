@@ -31,6 +31,23 @@ export function applyEdit(abs: string, oldText: string, newText: string): string
   return text.slice(0, first) + (needle === oldText ? newText : fit(newText)) + text.slice(first + needle.length);
 }
 
+/** Replace 1-based inclusive line range [startLine..endLine] with `newText`, preserving CRLF when present. */
+export function applyLineEdit(abs: string, startLine: number, endLine: number, newText: string): string {
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) throw new EditError('That file does not exist. Use write_file to create it.');
+  const start = Math.floor(startLine);
+  const end = Math.floor(endLine);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || end < start) {
+    throw new EditError('start_line and end_line must be 1-based integers with end_line >= start_line.');
+  }
+  const text = fs.readFileSync(abs, 'utf8');
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(/\r?\n/);
+  if (end > lines.length) throw new EditError(`end_line (${end}) is past the end of the file (${lines.length} lines).`);
+  const replacement = newText === '' ? [] : newText.replace(/\r?\n/g, '\n').split('\n');
+  lines.splice(start - 1, end - start + 1, ...replacement);
+  return lines.join(eol);
+}
+
 const trimEnds = (s: string) => s.trim();
 
 /** Character range of the one run of lines equal to `oldText`'s lines once each is trimmed; 'many' if several. */

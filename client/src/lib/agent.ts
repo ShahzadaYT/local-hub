@@ -76,6 +76,8 @@ export function describeStep(s: AgentStep): string {
   switch (s.tool) {
     case 'write_file': return `Write ${String(a.path ?? '?')}`
     case 'edit_file': return `Change ${String(a.path ?? '?')}`
+    case 'edit_lines': return `Change lines ${String(a.start_line ?? '?')}-${String(a.end_line ?? '?')} in ${String(a.path ?? '?')}`
+    case 'repo_map': return `Map ${String(a.path ?? '.')}`
     case 'search_files': return `Search the folder for “${String(a.query ?? '?')}”`
     case 'use_cloud': return 'Hand over to a cloud model'
     case 'send_to_cloud': return 'Use a cloud model with your files'
