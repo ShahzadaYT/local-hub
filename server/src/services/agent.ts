@@ -12,6 +12,7 @@ import { applyEdit, searchFiles, undoRun as undoFiles, writeTracked } from './ag
 import { loadRun, saveRun } from './agent-store.js';
 import { canProtect, protect } from './agent-sandbox.js';
 import { detectCheck, readCheckResult } from './agent-checks.js';
+import { checkpoint, restoreBetween } from './agent-checkpoint.js';
 import type { RouteInfo } from './hub-route.js';
 import { resolveSkills, skillDir, skillsPrompt, type SkillDoc } from './skills.js';
 
@@ -86,6 +87,8 @@ export interface AgentRun {
   cloudOk?: boolean;
   /** files this run created or changed, relative to the folder */
   changed?: string[];
+  /** shadow checkpoints of the folder: before the run, and after the last command it ran */
+  checkpoint?: { base: string; last: string };
   /** the person pressed Undo on this run */
   undone?: boolean;
   steps: AgentStep[];
@@ -731,6 +734,9 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
     if (signal.aborted) throw new DOMException('stopped', 'AbortError');
     const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt(run, exts, skills) }, ...prior, { role: 'user', content: run.task }];
     const fit = { cut: 0 };
+    if (!run.checkpoint) { const base = checkpoint(run.folder, `before: ${run.task}`); if (base) run.checkpoint = { base, last: base }; }
+    /** After a command ran: snapshot, so Undo can put back what it changed. */
+    const snap = (what: string) => { if (run.checkpoint) { const c = checkpoint(run.folder, `after: ${what}`); if (c) { run.checkpoint.last = c; persist(run); } } };
     transcripts.set(run.id, messages);
     const tools = [
       ...toolSchemas(run.allowWeb, skills.length > 0),
@@ -787,7 +793,7 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
           if (checksAllowed === null) checksAllowed = await ask(step);
           if (checksAllowed) {
             checkRounds++;
-            try { step.result = clip(await executeTool(run, 'run_command', { command: cmd }, signal, step.protected === true, exts, skills), 12_000); step.status = 'done'; }
+            try { step.result = clip(await executeTool(run, 'run_command', { command: cmd }, signal, step.protected === true, exts, skills), 12_000); step.status = 'done'; snap(cmd.slice(0, 80)); }
             catch (e) { if (signal.aborted) throw e; step.result = `exit code none\n${e instanceof Error ? e.message : String(e)}`; step.status = 'failed'; }
             const verdict = readCheckResult(step.result);
             if (!verdict.ok && run.modelCalls < run.maxSteps) {
@@ -873,6 +879,7 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
         step.result = clip(await executeTool(run, call.name, call.args, signal, step.protected === true, exts, skills), 12_000);
         step.status = 'done';
         failures = 0;
+        if (call.name === 'run_command') snap(String(call.args.command ?? '').slice(0, 80));
       } catch (e) {
         if (signal.aborted) { step.status = 'failed'; step.result = 'stopped'; throw new DOMException('stopped', 'AbortError'); }
         step.status = 'failed';
@@ -902,8 +909,15 @@ export function undoRunChanges(runId: string): { restored: string[]; skipped: st
   const run = runs.get(runId) ?? stored?.run;
   if (!run) throw new AgentError('Run not found');
   if (run.status === 'running' || run.status === 'waiting') throw new AgentError('Wait for the agent to finish, or press Stop first.');
-  if (!run.changed?.length || run.undone) throw new AgentError('There is nothing to undo here.');
-  const result = undoFiles(runId, rel => safePath(run.folder, rel));
+  const cp = run.checkpoint && run.checkpoint.last !== run.checkpoint.base ? run.checkpoint : null;
+  if ((!run.changed?.length && !cp) || run.undone) throw new AgentError('There is nothing to undo here.');
+  const result = run.changed?.length ? undoFiles(runId, rel => safePath(run.folder, rel)) : { restored: [], skipped: [] };
+  // What commands changed (installs, scripts, git) comes back from the checkpoints.
+  if (cp) {
+    const more = restoreBetween(run.folder, cp.base, cp.last, new Set((run.changed ?? []).map(f => f.split(path.sep).join('/'))));
+    result.restored.push(...more.restored.filter(f => !result.restored.includes(f)));
+    result.skipped.push(...more.skipped.filter(f => !result.skipped.includes(f)));
+  }
   if (result.restored.length > 0 && result.skipped.length === 0) run.undone = true;
   saveRun(run, transcripts.get(runId) ?? stored?.messages ?? []);
   return result;
