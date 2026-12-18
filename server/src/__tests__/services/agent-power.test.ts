@@ -187,6 +187,6 @@ describe('staying on the job', () => {
     const run = startRun({ task: 't', folder: dir }, async (m) => { seen = m; return n++ === 0 ? { content: 'Reading it.', toolCalls: [{ name: 'read_file', args: { path: 'a.txt' }, id: 'abc' }] } : say('teal'); });
     await until(() => run.status === 'done');
     expect(seen[2]).toEqual({ role: 'assistant', content: 'Reading it.', tool_calls: [{ id: 'abc', type: 'function', function: { name: 'read_file', arguments: '{"path":"a.txt"}' } }] });
-    expect(seen[3]).toEqual({ role: 'tool', tool_call_id: 'abc', content: 'teal' });
+    expect(seen[3]).toEqual({ role: 'tool', tool_call_id: 'abc', content: '<tool_output>\nteal\n</tool_output>' });
   });
 });
