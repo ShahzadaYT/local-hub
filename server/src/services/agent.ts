@@ -107,6 +107,8 @@ export const HARD_MAX_STEPS = 60;
 const CLOUD_EXTRA_STEPS = 15;
 /** Failed tool calls in a row before the run counts as stuck. */
 const STUCK_AFTER = 3;
+/** The same tool call this many times in a row is not run again. */
+const REPEAT_LIMIT = 3;
 const MAX_READ = 64 * 1024;
 /** Files up to this many characters come back whole; bigger ones come back as numbered lines. */
 const READ_WHOLE = 16_000;
@@ -202,6 +204,13 @@ export interface RoutingInfo {
   privateOnly: () => boolean;
   /** The checking mode chosen on Home, if any. */
   checkMode: () => CheckMode | null;
+  /** Context window (tokens) of the local model that is loaded, if any. */
+  contextTokens?: () => number | null;
+}
+
+/** Characters of history to send: about 70% of the loaded context at ~3.5 characters a token, never below 12k. Unknown context keeps the fixed default. */
+export function historyBudget(contextTokens: number | null | undefined): number {
+  return contextTokens && contextTokens > 0 ? Math.max(12_000, Math.floor(contextTokens * 0.7 * 3.5)) : HISTORY_BUDGET;
 }
 const NO_ROUTING: RoutingInfo = { privateOnly: () => false, checkMode: () => null };
 
@@ -727,6 +736,9 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
     const allowedNames = [...toolList(run.allowWeb, skills.length > 0), ...run.extensionTools];
     let failures = 0;
     let nudges = 0;
+    /** The last tool call and how many times in a row it was made: a model that repeats itself is stuck. */
+    let lastSig = '';
+    let repeats = 0;
     /** Set once the work has been checked: the label to show if the agent then fixes something. */
     let checked: RouteInfo | undefined;
     for (;;) {
@@ -740,7 +752,7 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
       run.modelCalls++;
       let reply: ChatReply;
       try {
-        reply = await callModel(fitMessages(messages, HISTORY_BUDGET, fit), tools);
+        reply = await callModel(fitMessages(messages, historyBudget(routing.contextTokens?.()), fit), tools);
       } catch (e) {
         if (signal.aborted) throw e;
         if (e instanceof SendDeclined) {
@@ -817,9 +829,12 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
         messages.push(native ? { role: 'tool', tool_call_id: callId, content: data } : { role: 'user', content: `Tool result for ${call.name}:\n${data}` });
       };
 
+      const sig = `${call.name}:${JSON.stringify(call.args)}`;
+      repeats = sig === lastSig ? repeats + 1 : 1;
+      lastSig = sig;
       // An edit that cannot apply goes straight back to the model: nobody should be asked to approve it.
-      let invalid: string | null = null;
-      if (call.name === 'edit_file') {
+      let invalid: string | null = repeats >= REPEAT_LIMIT ? `You have made this exact ${call.name} call ${repeats} times in a row and it did not move the job forward. Do something different: read another file, search for something else, change your approach, or give your final answer.` : null;
+      if (!invalid && call.name === 'edit_file') {
         try { applyEdit(safePath(run.folder, String(call.args.path ?? '')), String(call.args.old_text ?? ''), String(call.args.new_text ?? '')); }
         catch (e) { invalid = e instanceof Error ? e.message : String(e); }
       }

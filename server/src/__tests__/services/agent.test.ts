@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { toolList,
-  answerApproval, getRun, parseTextToolCalls, safePath, startRun, stopRun,
+  answerApproval, getRun, historyBudget, parseTextToolCalls, safePath, startRun, stopRun,
   type AgentRun, type ChatFn, type ChatReply,
 } from '../../services/agent.js';
 
@@ -29,6 +29,23 @@ async function until(run: AgentRun, pred: (r: AgentRun) => boolean) {
   throw new Error(`timed out; status=${run.status} steps=${JSON.stringify(run.steps)}`);
 }
 const waitingStep = (r: AgentRun) => r.steps.find(s => s.status === 'pending');
+
+describe('history budget and repeats', () => {
+  it('sizes the budget from the loaded context, with a floor and a fallback', () => {
+    expect(historyBudget(32768)).toBe(Math.floor(32768 * 0.7 * 3.5));
+    expect(historyBudget(2048)).toBe(12_000);
+    expect(historyBudget(null)).toBe(48_000);
+  });
+  it('does not run the same call a third time in a row, and tells the model why', async () => {
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'AAA');
+    const same = call('read_file', { path: 'a.txt' });
+    const run = startRun({ task: 't', folder: dir }, script([same, same, same, say('ok')]));
+    await until(run, r => r.status === 'done');
+    const reads = run.steps.filter(s => s.tool === 'read_file');
+    expect(reads.map(r => r.status)).toEqual(['done', 'done', 'failed']);
+    expect(reads[2]!.result).toMatch(/3 times in a row/);
+  });
+});
 
 describe('parallel read-only calls', () => {
   it('runs several reads from one reply and answers each', async () => {
