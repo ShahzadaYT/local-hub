@@ -513,12 +513,31 @@ function addStep(run: AgentRun, s: Omit<AgentStep, 'id' | 'at'>): AgentStep {
 
 /** Room for a local model with a small context: older tool output is shortened in what is sent, not in what is kept. */
 export function fitMessages(messages: ChatMessage[], budget = 48_000): ChatMessage[] {
-  const size = messages.reduce((t, m) => t + (m.content?.length ?? 0), 0);
+  const size = messages.reduce((t, m) => t + (m.content?.length ?? 0) + callSize(m), 0);
   if (size <= budget) return [...messages];
   const keep = messages.length - 6;
-  return messages.map((m, i) => (i < keep && (m.role === 'tool' || (m.role === 'user' && m.content?.startsWith('Tool result for'))) && m.content && m.content.length > 400
-    ? { ...m, content: `${m.content.slice(0, 400)}\n…[older output shortened; run the tool again if you need it]` }
-    : m));
+  return messages.map((m, i) => {
+    if (i >= keep) return m;
+    if (m.tool_calls && callSize(m) > 400) return { ...m, tool_calls: m.tool_calls.map(shortenCall) };
+    return (m.role === 'tool' || (m.role === 'user' && m.content?.startsWith('Tool result for'))) && m.content && m.content.length > 400
+      ? { ...m, content: `${m.content.slice(0, 400)}\n…[older output shortened; run the tool again if you need it]` }
+      : m;
+  });
+}
+
+/** Characters taken by a message's tool-call arguments (write_file content can be up to 1 MB). */
+const callSize = (m: ChatMessage) => (m.tool_calls ?? []).reduce<number>((t, c) => t + String((c as any)?.function?.arguments ?? '').length, 0);
+
+/** An old call's big arguments become a one-line note, so the history stays valid JSON. */
+function shortenCall(c: unknown): unknown {
+  const fn = (c as any)?.function;
+  if (!fn || typeof fn.arguments !== 'string' || fn.arguments.length <= 400) return c;
+  let args: Record<string, unknown> = {};
+  try { args = JSON.parse(fn.arguments); } catch { /* keep the note generic */ }
+  const where = typeof args.path === 'string' ? ` to ${args.path}` : '';
+  const text = String(args.content ?? args.new_text ?? args.command ?? '');
+  const note = text ? `[${text.split('\n').length} lines${where}, shortened]` : '[arguments shortened]';
+  return { ...(c as object), function: { ...fn, arguments: JSON.stringify({ ...(typeof args.path === 'string' ? { path: args.path } : {}), note }) } };
 }
 
 /**
@@ -541,10 +560,13 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
     run.status = 'waiting';
     persist(run);
     announce(run);
+    let onStop = () => {};
     const ok = await new Promise<boolean>(resolve => {
       approvals.set(run.id, { stepId: step.id, resolve });
-      signal.addEventListener('abort', () => resolve(false), { once: true });
+      onStop = () => resolve(false);
+      signal.addEventListener('abort', onStop, { once: true });
     });
+    signal.removeEventListener('abort', onStop);
     approvals.delete(run.id);
     if (signal.aborted) { step.status = 'denied'; throw new DOMException('stopped', 'AbortError'); }
     run.status = 'running';
