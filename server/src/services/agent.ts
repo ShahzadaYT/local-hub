@@ -11,6 +11,7 @@ import { projectPrompt } from './projects.js';
 import { applyEdit, searchFiles, undoRun as undoFiles, writeTracked } from './agent-files.js';
 import { loadRun, saveRun } from './agent-store.js';
 import { canProtect, protect } from './agent-sandbox.js';
+import { detectCheck, readCheckResult } from './agent-checks.js';
 import type { RouteInfo } from './hub-route.js';
 import { resolveSkills, skillDir, skillsPrompt, type SkillDoc } from './skills.js';
 
@@ -109,6 +110,8 @@ const CLOUD_EXTRA_STEPS = 15;
 const STUCK_AFTER = 3;
 /** The same tool call this many times in a row is not run again. */
 const REPEAT_LIMIT = 3;
+/** Times the project's own checks are run and fixed before the agent gives its final answer. */
+const MAX_CHECK_ROUNDS = 3;
 const MAX_READ = 64 * 1024;
 /** Files up to this many characters come back whole; bigger ones come back as numbered lines. */
 const READ_WHOLE = 16_000;
@@ -739,6 +742,9 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
     /** The last tool call and how many times in a row it was made: a model that repeats itself is stuck. */
     let lastSig = '';
     let repeats = 0;
+    /** Rounds of "run the project's checks, fix what failed"; the person is asked once per run. */
+    let checkRounds = 0;
+    let checksAllowed: boolean | null = null;
     /** Set once the work has been checked: the label to show if the agent then fixes something. */
     let checked: RouteInfo | undefined;
     for (;;) {
@@ -774,6 +780,22 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
           continue;
         }
         messages.push({ role: 'assistant', content: reply.content ?? '' });
+        // Before it calls the job done: if it changed files and the folder has checks, run them.
+        const cmd = run.changed?.length && checkRounds < MAX_CHECK_ROUNDS && checksAllowed !== false ? detectCheck(run.folder) : null;
+        if (cmd) {
+          const step = addStep(run, { kind: 'tool', tool: 'run_command', args: { command: cmd }, needsApproval: checksAllowed === null, status: checksAllowed === null ? 'pending' : 'approved', protected: canProtect(run.folder) });
+          if (checksAllowed === null) checksAllowed = await ask(step);
+          if (checksAllowed) {
+            checkRounds++;
+            try { step.result = clip(await executeTool(run, 'run_command', { command: cmd }, signal, step.protected === true, exts, skills), 12_000); step.status = 'done'; }
+            catch (e) { if (signal.aborted) throw e; step.result = `exit code none\n${e instanceof Error ? e.message : String(e)}`; step.status = 'failed'; }
+            const verdict = readCheckResult(step.result);
+            if (!verdict.ok && run.modelCalls < run.maxSteps) {
+              messages.push({ role: 'user', content: `You said you were done, but the project's checks (${cmd}) failed:\n${wrapOutput(verdict.failing)}\nFix what is failing with your tools, then give your final answer.` });
+              continue;
+            }
+          } else { step.result = 'The person skipped the project checks.'; }
+        }
         let route = reply.route;
         if (checked) {
           route = { hops: [...checked.hops, ...(reply.route?.hops[0] ? [{ ...reply.route.hops[0], did: 'fixed' as const }] : [])] };
