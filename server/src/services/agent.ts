@@ -111,6 +111,8 @@ const MAX_READ = 64 * 1024;
 /** Files up to this many characters come back whole; bigger ones come back as numbered lines. */
 const READ_WHOLE = 16_000;
 const READ_LINES = 300;
+/** Characters of history sent to the model before older tool output is shortened. */
+const HISTORY_BUDGET = 48_000;
 const MAX_WRITE = 1024 * 1024;
 const MAX_OUT = 8000;
 const CMD_TIMEOUT_MS = 60_000;
@@ -540,17 +542,29 @@ function addStep(run: AgentRun, s: Omit<AgentStep, 'id' | 'at'>): AgentStep {
 }
 
 /** Room for a local model with a small context: older tool output is shortened in what is sent, not in what is kept. */
-export function fitMessages(messages: ChatMessage[], budget = 48_000): ChatMessage[] {
-  const size = messages.reduce((t, m) => t + (m.content?.length ?? 0) + callSize(m), 0);
-  if (size <= budget) return [...messages];
+export function fitMessages(messages: ChatMessage[], budget = 48_000, memo: { cut: number } = { cut: 0 }): ChatMessage[] {
   const keep = messages.length - 6;
-  return messages.map((m, i) => {
-    if (i >= keep) return m;
+  const shorten = (m: ChatMessage): ChatMessage => {
     if (m.tool_calls && callSize(m) > 400) return { ...m, tool_calls: m.tool_calls.map(shortenCall) };
     return (m.role === 'tool' || (m.role === 'user' && m.content?.startsWith('Tool result for'))) && m.content && m.content.length > 400
       ? { ...m, content: `${m.content.slice(0, 400)}\n…[older output shortened; run the tool again if you need it]` }
       : m;
-  });
+  };
+  const sizeOf = (m: ChatMessage) => (m.content?.length ?? 0) + callSize(m);
+  // llama.cpp reuses its cached prompt up to the first changed message, so history is shortened in batches:
+  // everything before memo.cut stays shortened on every turn, and the cut only moves when the history is over
+  // budget, then far enough to land at 60% of it. Between batches the prompt prefix is byte-identical.
+  const out = messages.map((m, i) => (i < Math.min(memo.cut, keep) ? shorten(m) : m));
+  let size = out.reduce((t, m) => t + sizeOf(m), 0);
+  if (size <= budget) return out;
+  let i = Math.min(memo.cut, keep);
+  for (; i < keep && size > budget * 0.6; i++) {
+    const before = sizeOf(out[i]!);
+    out[i] = shorten(out[i]!);
+    size -= before - sizeOf(out[i]!);
+  }
+  memo.cut = Math.max(memo.cut, i);
+  return out;
 }
 
 /** Characters taken by a message's tool-call arguments (write_file content can be up to 1 MB). */
@@ -700,6 +714,7 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
     }
     if (signal.aborted) throw new DOMException('stopped', 'AbortError');
     const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt(run, exts, skills) }, ...prior, { role: 'user', content: run.task }];
+    const fit = { cut: 0 };
     transcripts.set(run.id, messages);
     const tools = [
       ...toolSchemas(run.allowWeb, skills.length > 0),
@@ -721,7 +736,7 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
       run.modelCalls++;
       let reply: ChatReply;
       try {
-        reply = await callModel(fitMessages(messages), tools);
+        reply = await callModel(fitMessages(messages, HISTORY_BUDGET, fit), tools);
       } catch (e) {
         if (signal.aborted) throw e;
         if (e instanceof SendDeclined) {

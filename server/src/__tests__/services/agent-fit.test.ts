@@ -24,4 +24,23 @@ describe('fitMessages', () => {
     const recent: ChatMessage[] = [call('x'.repeat(60_000))];
     expect(fitMessages(recent)[0]).toBe(recent[0]);
   });
+
+  it('moves the cut in batches, so the prefix is identical between batches', () => {
+    const tool = (n: number): ChatMessage => ({ role: 'user', content: `Tool result for read_file:\n${'x'.repeat(5_000)}${n}` });
+    const memo = { cut: 0 };
+    const hist: ChatMessage[] = [{ role: 'system', content: 's' }, { role: 'user', content: 'task' }];
+    const prefixes: string[] = [];
+    let moves = 0, last = 0;
+    for (let n = 0; n < 30; n++) {
+      hist.push(tool(n), { role: 'assistant', content: 'ok' });
+      const out = fitMessages(hist, 48_000, memo);
+      if (memo.cut !== last) { moves++; last = memo.cut; }
+      prefixes.push(JSON.stringify(out.slice(0, memo.cut)));
+    }
+    expect(moves).toBeGreaterThan(0);
+    expect(moves).toBeLessThan(6); // 30 turns, a handful of batches, not one move per turn
+    // whatever was shortened stays byte-identical on later turns
+    const settled = fitMessages(hist, 48_000, memo);
+    expect(JSON.stringify(settled.slice(0, memo.cut))).toBe(prefixes.at(-1));
+  });
 });
