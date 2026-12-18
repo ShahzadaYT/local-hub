@@ -532,7 +532,7 @@ export function recommendSettings(model: GgufModel, purpose: 'chat' | 'agent', f
   const what = purpose === 'agent' ? 'enough to read files and keep track of a job' : 'enough for a long conversation';
   if (freeMiB === null) return { context: wanted.at(-1)!, settings: {}, allowPartial: true, fits: false, why: `${k(wanted.at(-1)!)} context. Graphics memory could not be read, so this stays small.` };
   for (const context of wanted) {
-    for (const settings of [{}, { kv: 'q8_0' as const }]) {
+    for (const settings of purpose === 'agent' ? [{ kv: 'q8_0' as const }] : [{}, { kv: 'q8_0' as const }]) {
       if (planModel(model, context, freeMiB, settings).fits) {
         return { context, settings, allowPartial: false, fits: true, why: `${k(context)} context, ${what}. Fits fully on your graphics card${settings.kv ? ' with a compact memory cache' : ''}.` };
       }

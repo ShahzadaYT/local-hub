@@ -12,6 +12,10 @@ describe('recommendSettings', () => {
   it('a small model on a big card gets the full agent context', () => {
     expect(recommendSettings(model(2600), 'agent', 14000)).toMatchObject({ context: 32768, fits: true, allowPartial: false });
   });
+  it('agents use the compact (q8) cache, chat keeps full precision when it fits', () => {
+    expect(recommendSettings(model(2600), 'agent', 14000).settings.kv).toBe('q8_0');
+    expect(recommendSettings(model(2600), 'chat', 14000).settings.kv).toBeUndefined();
+  });
   it('chat asks for less context than the agent', () => {
     expect(recommendSettings(model(2600), 'chat', 14000).context).toBe(16384);
   });
