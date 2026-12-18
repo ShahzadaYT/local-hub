@@ -188,7 +188,9 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "Ṣe àfihàn àwọn àwòṣe tí ó lè ṣiṣẹ́ báyìí nìkan",
     "readyOnlyModelsHelp": "Àwọn áàpù tí ń ṣí àkójọ àwòṣe, bíi Open WebUI, yóò rí àwọn àwòṣe tí ó lè gba ìbéèrè báyìí nìkan. Àwòṣe kan yóò tún farahàn ní kété tí ó bá lè ṣe é. Áàpù ṣì lè béèrè fún àkójọ kíkún.",
-    "updateNowSlow": "Ó ń gba àkókò ju bí ó ti máa ń ṣe lọ. Ojú-ìwé yóò tún gbé nígbà tí ó bá parí."
+    "updateNowSlow": "Ó ń gba àkókò ju bí ó ti máa ń ṣe lọ. Ojú-ìwé yóò tún gbé nígbà tí ó bá parí.",
+    "sectionExtensions": "Extensions",
+    "sectionSkills": "Skills"
   },
   "models": {
     "title": "Awọn awoṣe",

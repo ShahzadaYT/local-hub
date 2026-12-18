@@ -425,6 +425,12 @@ export function GroupHeaderCells({ group, rank, dragHandle, editableRank, onMove
     .join('\n')
   const vision = group.members.some(m => m.supportsVision)
   const tools = group.members.some(m => m.supportsTools)
+  const workingMembers = group.members.filter(m => m.probeStatus === 'working')
+  const allUnavailable = group.members.length > 0 && group.members.every(m => m.probeStatus === 'unavailable')
+  const bestLatency = workingMembers.reduce<number | null>((min, m) => (
+    m.probeLatencyMs != null && (min == null || m.probeLatencyMs < min) ? m.probeLatencyMs : min
+  ), null)
+  const isNew = group.members.some(m => m.isNew)
   const quota = groupQuotaBadge(group.members, t)
   const maxCtx = groupMaxContext(group.members)
   // The model name links to its own page, which lists every provider that serves
@@ -465,6 +471,20 @@ export function GroupHeaderCells({ group, rank, dragHandle, editableRank, onMove
             )}
             {tools && (
               <span title={t('models.toolsTitle')} className="text-[10px] rounded-full px-1.5 py-0.5 bg-violet-600/15 text-violet-700 dark:bg-violet-400/15 dark:text-violet-400">{t('models.tools')}</span>
+            )}
+            {workingMembers.length > 0 ? (
+              <span title="Verified working by live probe" className="text-[10px] rounded-full px-1.5 py-0.5 bg-emerald-600/15 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-400 tabular-nums">
+                Working{bestLatency != null ? ` · ${bestLatency}ms` : ''}
+              </span>
+            ) : allUnavailable ? (
+              <span title="Failed live probe" className="text-[10px] rounded-full px-1.5 py-0.5 bg-destructive/15 text-destructive">
+                Unavailable
+              </span>
+            ) : null}
+            {isNew && (
+              <span className="text-[10px] rounded-full px-1.5 py-0.5 bg-primary/15 text-primary">
+                New
+              </span>
             )}
             <EgressBadge rows={group.members} />
           </Link>

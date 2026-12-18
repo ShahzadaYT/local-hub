@@ -16,6 +16,11 @@ export interface PickerEntry {
   groupLabel?: string
   intelligenceRank?: number
   sizeLabel?: string
+  probeStatus?: 'working' | 'unavailable' | null
+  probeLatencyMs?: number | null
+  contextWindow?: number | null
+  supportsTools?: boolean
+  isNew?: boolean
 }
 
 export interface ModelOption {
@@ -30,6 +35,11 @@ export interface ModelOption {
   // preset. For a group these hold the BEST (most capable) member's values.
   sizeTier: number     // Frontier=1, Large=2, Medium=3, Small=4, unknown=5
   intelligenceRank: number
+  probeStatus?: 'working' | 'unavailable' | null
+  probeLatencyMs?: number | null
+  contextWindow?: number | null
+  supportsTools?: boolean
+  isNew?: boolean
 }
 
 const SIZE_TIER: Record<string, number> = { Frontier: 1, Large: 2, Medium: 3, Small: 4 }
@@ -43,6 +53,8 @@ export function buildModelOptions(entries: PickerEntry[], unifyOn: boolean): Mod
       value: e.modelId, label: e.displayName, platform: e.platform,
       platforms: [e.platform], providerCount: 1,
       sizeTier: sizeTier(e.sizeLabel), intelligenceRank: e.intelligenceRank ?? 999,
+      probeStatus: e.probeStatus ?? null, probeLatencyMs: e.probeLatencyMs ?? null,
+      contextWindow: e.contextWindow ?? null, supportsTools: e.supportsTools, isNew: e.isNew,
     }))
   }
   // Group by groupKey (falling back to model_id for ungrouped rows), preserving
@@ -62,11 +74,26 @@ export function buildModelOptions(entries: PickerEntry[], unifyOn: boolean): Mod
         existing.sizeTier = tier
         existing.intelligenceRank = rank
       }
+      if (e.probeStatus === 'working') {
+        existing.probeStatus = 'working'
+        if (e.probeLatencyMs != null && (existing.probeLatencyMs == null || e.probeLatencyMs < existing.probeLatencyMs)) {
+          existing.probeLatencyMs = e.probeLatencyMs
+        }
+      } else if (e.probeStatus == null && existing.probeStatus === 'unavailable') {
+        existing.probeStatus = null
+      }
+      if (e.contextWindow != null && (existing.contextWindow == null || e.contextWindow > existing.contextWindow)) {
+        existing.contextWindow = e.contextWindow
+      }
+      if (e.supportsTools) existing.supportsTools = true
+      if (e.isNew) existing.isNew = true
     } else {
       groups.set(key, {
         value: e.canonicalId ?? e.modelId, label: e.groupLabel ?? e.displayName,
         platform: e.platform, platforms: [e.platform], providerCount: 1,
         sizeTier: tier, intelligenceRank: rank,
+        probeStatus: e.probeStatus ?? null, probeLatencyMs: e.probeLatencyMs ?? null,
+        contextWindow: e.contextWindow ?? null, supportsTools: e.supportsTools, isNew: e.isNew,
       })
     }
   }

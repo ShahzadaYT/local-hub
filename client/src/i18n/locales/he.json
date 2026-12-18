@@ -188,7 +188,9 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "להציג רק מודלים שיכולים לפעול עכשיו",
     "readyOnlyModelsHelp": "אפליקציות שטוענות את רשימת המודלים, כמו Open WebUI, יראו רק מודלים שיכולים לקבל בקשה כרגע. מודל יופיע שוב ברגע שיוכל. אפליקציה עדיין יכולה לבקש את הרשימה המלאה.",
-    "updateNowSlow": "זה לוקח יותר זמן מהרגיל. הדף ייטען מחדש בסיום."
+    "updateNowSlow": "זה לוקח יותר זמן מהרגיל. הדף ייטען מחדש בסיום.",
+    "sectionExtensions": "Extensions",
+    "sectionSkills": "Skills"
   },
   "models": {
     "title": "דגמים",

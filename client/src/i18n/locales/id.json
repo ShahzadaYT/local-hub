@@ -188,7 +188,9 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "Hanya tampilkan model yang bisa berjalan sekarang",
     "readyOnlyModelsHelp": "Aplikasi yang memuat daftar model, seperti Open WebUI, hanya melihat model yang bisa menerima permintaan saat ini. Model muncul lagi begitu bisa. Aplikasi tetap bisa meminta daftar lengkap.",
-    "updateNowSlow": "Butuh waktu lebih lama dari biasanya. Halaman dimuat ulang setelah selesai."
+    "updateNowSlow": "Butuh waktu lebih lama dari biasanya. Halaman dimuat ulang setelah selesai.",
+    "sectionExtensions": "Extensions",
+    "sectionSkills": "Skills"
   },
   "models": {
     "title": "Model",

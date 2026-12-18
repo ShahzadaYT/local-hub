@@ -188,7 +188,9 @@
     "injectSystemDateAlways": "常に",
     "readyOnlyModels": "今すぐ使えるモデルだけを表示",
     "readyOnlyModelsHelp": "Open WebUI などモデル一覧を読み込むアプリには、今すぐリクエストを受けられるモデルだけが表示されます。使えるようになったモデルはすぐに再表示されます。アプリは引き続き全一覧を要求できます。",
-    "updateNowSlow": "通常より時間がかかっています。完了するとページが再読み込みされます。"
+    "updateNowSlow": "通常より時間がかかっています。完了するとページが再読み込みされます。",
+    "sectionExtensions": "Extensions",
+    "sectionSkills": "Skills"
   },
   "models": {
     "title": "モデル",

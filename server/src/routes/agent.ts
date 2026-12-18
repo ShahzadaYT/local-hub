@@ -116,17 +116,17 @@ agentRouter.get('/runs/:id', (req, res) => {
 });
 
 agentRouter.post('/runs/:id/approve', (req, res) => {
-  const parsed = z.object({ stepId: z.number().int(), approve: z.boolean(), unprotected: z.boolean().optional() }).strict().safeParse(req.body ?? {});
+  const parsed = z.object({ stepId: z.number().int(), approve: z.boolean(), unprotected: z.boolean().optional(), session: z.boolean().optional() }).strict().safeParse(req.body ?? {});
   if (!parsed.success) return bad(res, 400, 'Invalid approval');
   if (!getRun(String(req.params.id))) return bad(res, 404, 'Run not found');
-  if (!answerApproval(String(req.params.id), parsed.data.stepId, parsed.data.approve, parsed.data.unprotected)) return bad(res, 409, 'Nothing is waiting for that approval');
+  if (!answerApproval(String(req.params.id), parsed.data.stepId, parsed.data.approve, parsed.data.unprotected, parsed.data.session)) return bad(res, 409, 'Nothing is waiting for that approval');
   res.json({ success: true });
 });
 
-agentRouter.post('/runs/:id/undo', (req, res) => {
+agentRouter.post('/runs/:id/undo', async (req, res) => {
   if (!getRun(String(req.params.id))) return bad(res, 404, 'Run not found');
   try {
-    res.json(undoRunChanges(String(req.params.id)));
+    res.json(await undoRunChanges(String(req.params.id)));
   } catch (e) {
     if (e instanceof AgentError) return bad(res, 409, e.message);
     throw e;

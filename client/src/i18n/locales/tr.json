@@ -188,7 +188,9 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "Yalnızca şu an çalışabilen modelleri listele",
     "readyOnlyModelsHelp": "Model listesini yükleyen uygulamalar, örneğin Open WebUI, yalnızca şu anda istek alabilen modelleri görür. Bir model, mümkün olur olmaz yeniden görünür. Uygulama yine de tam listeyi isteyebilir.",
-    "updateNowSlow": "Her zamankinden uzun sürüyor. Bitince sayfa yeniden yüklenir."
+    "updateNowSlow": "Her zamankinden uzun sürüyor. Bitince sayfa yeniden yüklenir.",
+    "sectionExtensions": "Extensions",
+    "sectionSkills": "Skills"
   },
   "models": {
     "title": "Modeller",

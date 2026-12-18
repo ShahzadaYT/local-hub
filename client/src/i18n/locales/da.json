@@ -188,7 +188,9 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "Vis kun modeller, der kan køre nu",
     "readyOnlyModelsHelp": "Apps, der henter modellisten, f.eks. Open WebUI, ser kun modeller, der kan tage imod en forespørgsel lige nu. En model vises igen, så snart den kan. En app kan stadig bede om hele listen.",
-    "updateNowSlow": "Det tager længere tid end normalt. Siden genindlæses, når det er færdigt."
+    "updateNowSlow": "Det tager længere tid end normalt. Siden genindlæses, når det er færdigt.",
+    "sectionExtensions": "Extensions",
+    "sectionSkills": "Skills"
   },
   "models": {
     "title": "Modeller",

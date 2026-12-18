@@ -15,6 +15,7 @@ const origin = import.meta.env.DEV
 export const connectGuides = (base: string) => [
   { name: 'Apps that ask for an OpenAI-compatible server', hint: 'Cursor, Cline, Continue, OpenCode, Open WebUI, most others', text: `Base URL:  ${base}/v1\nAPI key:   YOUR_KEY\nModel:     auto` },
   { name: 'Claude Code', hint: 'Paste into PowerShell, then start claude in the same window', text: `$env:ANTHROPIC_BASE_URL = "${base}"\n$env:ANTHROPIC_AUTH_TOKEN = "YOUR_KEY"\nclaude` },
+  { name: 'ChatGPT / Codex CLI', hint: 'Use Tandemind as your OpenAI-compatible provider', text: `codex --config model_provider=tandemind --config model=auto\n# Or set:\n$env:OPENAI_BASE_URL = "${base}/v1"\n$env:OPENAI_API_KEY = "YOUR_KEY"` },
   { name: 'Python (openai package)', hint: 'Your own scripts and tools', text: `from openai import OpenAI\nclient = OpenAI(base_url="${base}/v1", api_key="YOUR_KEY")\nr = client.chat.completions.create(model="auto", messages=[{"role": "user", "content": "Hello"}])` },
 ]
 

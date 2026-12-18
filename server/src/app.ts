@@ -498,6 +498,7 @@ export function createApp(config?: Config) {
       // Same no-cache policy as the statically-served index.html: SPA deep
       // links must revalidate so a redeploy propagates new asset URLs.
       res.sendFile(path.join(clientDist, 'index.html'), {
+        dotfiles: 'allow',
         headers: { 'Cache-Control': 'no-cache' },
       });
     });

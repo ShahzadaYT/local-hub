@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 // Protected mode for agent commands (Windows). The command runs as a Low integrity
 // process, which Windows stops from writing anywhere that is not labelled Low. The
@@ -54,27 +54,36 @@ class LowRun {
 }
 `;
 
-let helper: string | null | undefined;
+let helper: Promise<string | null> | undefined;
+
+function runProc(cmd: string, args: string[], timeout: number): Promise<boolean> {
+  return new Promise(resolve => {
+    const child = spawn(cmd, args, { windowsHide: true, stdio: 'ignore' });
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } }, timeout);
+    child.on('error', () => { clearTimeout(timer); resolve(false); });
+    child.on('close', code => { clearTimeout(timer); resolve(code === 0); });
+  });
+}
 
 /** Path of the helper program, compiled once with the C# compiler that ships with Windows. Null = not available. */
-export function sandboxHelper(): string | null {
-  if (helper !== undefined) return helper;
-  helper = null;
-  if (process.platform !== 'win32') return helper;
-  const win = process.env.SystemRoot ?? 'C:\\Windows';
-  const csc = path.join(win, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
-  const dir = path.join(process.env.LOCALAPPDATA ?? os.tmpdir(), 'LocalHubSandbox');
-  const exe = path.join(dir, `lowrun-${createHash('sha256').update(SOURCE).digest('hex').slice(0, 12)}.exe`);
-  try {
-    if (!fs.existsSync(exe)) {
-      fs.mkdirSync(dir, { recursive: true });
-      const src = `${exe}.cs`;
-      fs.writeFileSync(src, SOURCE);
-      const r = spawnSync(csc, ['-nologo', `-out:${exe}`, src], { windowsHide: true, timeout: 30_000 });
-      if (r.status !== 0 || !fs.existsSync(exe)) return helper;
-    }
-    helper = exe;
-  } catch { /* stays unavailable */ }
+export function sandboxHelper(): Promise<string | null> {
+  if (helper) return helper;
+  helper = (async () => {
+    if (process.platform !== 'win32') return null;
+    const win = process.env.SystemRoot ?? 'C:\\Windows';
+    const csc = path.join(win, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+    const dir = path.join(process.env.LOCALAPPDATA ?? os.tmpdir(), 'LocalHubSandbox');
+    const exe = path.join(dir, `lowrun-${createHash('sha256').update(SOURCE).digest('hex').slice(0, 12)}.exe`);
+    try {
+      if (!fs.existsSync(exe)) {
+        await fs.promises.mkdir(dir, { recursive: true });
+        const src = `${exe}.cs`;
+        await fs.promises.writeFile(src, SOURCE);
+        if (!(await runProc(csc, ['-nologo', `-out:${exe}`, src], 30_000)) || !fs.existsSync(exe)) return null;
+      }
+      return exe;
+    } catch { return null; }
+  })();
   return helper;
 }
 
@@ -93,12 +102,16 @@ export function tooBroad(folder: string): boolean {
     .some(p => !!p && within(p, f));
 }
 
-export function canProtect(folder: string): boolean {
-  return process.platform === 'win32' && !tooBroad(folder) && sandboxHelper() !== null;
+export async function canProtect(folder: string): Promise<boolean> {
+  return process.platform === 'win32' && !tooBroad(folder) && (await sandboxHelper()) !== null;
 }
 
-function label(folder: string, level: 'L' | 'M'): boolean {
+function labelSync(folder: string, level: 'L' | 'M'): boolean {
   return spawnSync('icacls', [folder, '/setintegritylevel', `(OI)(CI)${level}`], { windowsHide: true, stdio: 'ignore', timeout: 60_000 }).status === 0;
+}
+
+function label(folder: string, level: 'L' | 'M'): Promise<boolean> {
+  return runProc('icacls', [folder, '/setintegritylevel', `(OI)(CI)${level}`], 60_000);
 }
 
 // Two runs can share a folder: it goes back to normal when the last command in it ends.
@@ -127,7 +140,7 @@ export function recoverFolders(): string[] {
   const keep = entries.filter(e => {
     if (!stale(e)) return true;
     if (!fs.existsSync(e.folder)) return false;
-    if (!label(e.folder, 'M')) return true; // try again next start
+    if (!labelSync(e.folder, 'M')) return true; // try again next start
     try { fs.rmSync(path.join(e.folder, '.localhub-tmp'), { recursive: true, force: true }); } catch { /* harmless */ }
     fixed.push(e.folder);
     return false;
@@ -136,34 +149,34 @@ export function recoverFolders(): string[] {
   return fixed;
 }
 
-export interface Protected { file: string; env: Record<string, string>; release: () => void }
+export interface Protected { file: string; env: Record<string, string>; release: () => Promise<void> }
 
 /** Get ready to run one command protected in `folder`. Null = could not; the caller must not run it unprotected on its own. */
-export function protect(folder: string, command: string): Protected | null {
-  const file = sandboxHelper();
+export async function protect(folder: string, command: string): Promise<Protected | null> {
+  const file = await sandboxHelper();
   if (!file || tooBroad(folder)) return null;
   const n = open.get(folder) ?? 0;
   if (n === 0) {
     // Written first: if the app dies between these two lines, recovery only re-locks a locked folder.
     try { writeJournal([...readJournal().filter(e => e.folder !== folder), { folder, pid: process.pid, at: Date.now() }]); } catch { return null; }
-    if (!label(folder, 'L')) return null;
+    if (!(await label(folder, 'L'))) return null;
   }
   open.set(folder, n + 1);
   // A Low process cannot use the normal temp folder or package caches, so it gets its own inside the folder.
   const tmp = path.join(folder, '.localhub-tmp');
-  fs.mkdirSync(tmp, { recursive: true });
+  await fs.promises.mkdir(tmp, { recursive: true });
   let done = false;
   return {
     file,
     env: { LOCALHUB_SANDBOX_COMMAND: command, TEMP: tmp, TMP: tmp, npm_config_cache: path.join(tmp, 'npm'), PIP_CACHE_DIR: path.join(tmp, 'pip') },
-    release: () => {
+    release: async () => {
       if (done) return;
       done = true;
       const left = (open.get(folder) ?? 1) - 1;
       if (left > 0) { open.set(folder, left); return; }
       open.delete(folder);
-      try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* a leftover temp folder is harmless */ }
-      if (label(folder, 'M')) {
+      try { await fs.promises.rm(tmp, { recursive: true, force: true }); } catch { /* a leftover temp folder is harmless */ }
+      if (await label(folder, 'M')) {
         try { writeJournal(readJournal().filter(e => e.folder !== folder)); } catch { /* recovery will find it */ }
       }
     },

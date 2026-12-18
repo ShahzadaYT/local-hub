@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { getSetting, setSetting } from '../db/index.js';
 import { decrypt, encrypt } from '../lib/crypto.js';
@@ -115,7 +115,7 @@ export class McpConnection {
     for (const p of this.pending.values()) p.reject(new Error('Connection closed'));
     this.pending.clear();
     if (this.child?.pid) {
-      if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(this.child.pid), '/t', '/f'], { stdio: 'ignore' });
+      if (process.platform === 'win32') spawn('taskkill', ['/pid', String(this.child.pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true });
       else { try { this.child.kill('SIGKILL'); } catch { /* gone */ } }
     }
   }

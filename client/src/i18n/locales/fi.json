@@ -188,7 +188,9 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "Näytä vain mallit, jotka voivat toimia nyt",
     "readyOnlyModelsHelp": "Mallilistan lataavat sovellukset, kuten Open WebUI, näkevät vain mallit, jotka voivat ottaa pyynnön vastaan juuri nyt. Malli näkyy taas heti, kun se on mahdollista. Sovellus voi yhä pyytää koko listan.",
-    "updateNowSlow": "Tämä kestää tavallista kauemmin. Sivu latautuu uudelleen, kun valmista."
+    "updateNowSlow": "Tämä kestää tavallista kauemmin. Sivu latautuu uudelleen, kun valmista.",
+    "sectionExtensions": "Extensions",
+    "sectionSkills": "Skills"
   },
   "models": {
     "title": "Mallit",

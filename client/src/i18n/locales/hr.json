@@ -188,7 +188,9 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "Prikaži samo modele koji sada mogu raditi",
     "readyOnlyModelsHelp": "Aplikacije koje učitavaju popis modela, poput Open WebUI-ja, vide samo modele koji upravo sada mogu primiti zahtjev. Model se ponovno prikazuje čim to bude moguće. Aplikacija i dalje može zatražiti cijeli popis.",
-    "updateNowSlow": "Traje dulje nego inače. Stranica se ponovno učitava kad završi."
+    "updateNowSlow": "Traje dulje nego inače. Stranica se ponovno učitava kad završi.",
+    "sectionExtensions": "Extensions",
+    "sectionSkills": "Skills"
   },
   "models": {
     "title": "Modeli",

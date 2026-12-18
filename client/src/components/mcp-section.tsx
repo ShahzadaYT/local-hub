@@ -20,6 +20,8 @@ export const mcpGuides = (origin: string, key: string) => {
       text: json({ command: 'npx', args: ['-y', 'mcp-remote', url, '--header', 'Authorization:${TANDEMIND_AUTH}'], env: { TANDEMIND_AUTH: bearer } }) },
     { name: 'Antigravity', hint: 'Agent panel > ... > MCP Servers > Manage > View raw config, paste it in, press Refresh.',
       text: json({ serverUrl: url, headers: { Authorization: bearer } }) },
+    { name: 'ChatGPT / Codex (MCP)', hint: 'Add to ~/.codex/config.toml (or your MCP client config) so ChatGPT/Codex can call Tandemind.',
+      text: `[mcp_servers.tandemind]\nurl = "${url}"\nbearer_token_env_var = "TANDEMIND_API_KEY"\n# Set TANDEMIND_API_KEY="${key}"` },
   ]
 }
 
@@ -53,7 +55,7 @@ export function McpSection({ origin }: { origin: string }) {
     <section className="rounded-3xl border bg-card p-5" aria-label="MCP">
       <label className="flex items-start justify-between gap-6">
         <span className="min-w-0">
-          <span className="block text-sm font-medium">Use Tandemind from Claude and Antigravity (MCP)</span>
+          <span className="block text-sm font-medium">Use Tandemind from Claude, Antigravity &amp; ChatGPT (MCP)</span>
           <span className="mt-0.5 block text-xs text-muted-foreground text-pretty">They get three tools: ask the model on your PC, ask a free cloud model, and get a second opinion on their work. They cannot change your settings or touch your files.</span>
         </span>
         <Switch aria-label="Turn on MCP" checked={on} disabled={!data || toggle.isPending} onCheckedChange={v => toggle.mutate(v)} />

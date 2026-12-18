@@ -188,7 +188,9 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "Chỉ liệt kê các mô hình chạy được ngay",
     "readyOnlyModelsHelp": "Các ứng dụng tải danh sách mô hình, như Open WebUI, chỉ thấy những mô hình có thể nhận yêu cầu ngay lúc này. Mô hình sẽ hiện lại ngay khi có thể. Ứng dụng vẫn có thể yêu cầu danh sách đầy đủ.",
-    "updateNowSlow": "Mất nhiều thời gian hơn bình thường. Trang sẽ tải lại khi xong."
+    "updateNowSlow": "Mất nhiều thời gian hơn bình thường. Trang sẽ tải lại khi xong.",
+    "sectionExtensions": "Extensions",
+    "sectionSkills": "Skills"
   },
   "models": {
     "title": "Người mẫu",

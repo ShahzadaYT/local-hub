@@ -56,7 +56,7 @@ function question(step: AgentStep): string {
 
 const codeBox = 'mt-2 max-h-48 overflow-auto rounded-lg p-2.5 font-mono text-xs whitespace-pre-wrap break-all'
 
-function ApprovalCard({ step, onAnswer, busy }: { step: AgentStep; onAnswer: (ok: boolean, unprotected?: boolean) => void; busy: boolean }) {
+function ApprovalCard({ step, onAnswer, busy }: { step: AgentStep; onAnswer: (ok: boolean, unprotected?: boolean, session?: boolean) => void; busy: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => { ref.current?.focus() }, [step.id])
   const a = step.args ?? {}
@@ -102,6 +102,7 @@ function ApprovalCard({ step, onAnswer, busy }: { step: AgentStep; onAnswer: (ok
         : <p className="mt-2 flex items-start gap-1.5 text-xs text-muted-foreground"><ShieldAlert className="mt-px size-4 shrink-0 text-amber-600" aria-hidden /><span><span className="font-medium text-foreground">Not protected.</span> Protection is not available for this folder, so the command can change anything your account can. Read it before you approve.</span></p>)}
       <div className="mt-3 flex flex-wrap gap-2">
         <Button size="sm" disabled={busy} onClick={() => onAnswer(true)}>{cloud ? <><Cloud className="size-4" />Use cloud</> : send ? <><Cloud className="size-4" />Send and continue</> : <><Check className="size-4" />Approve</>}</Button>
+        {!cloud && !send && <Button size="sm" variant="secondary" disabled={busy} onClick={() => onAnswer(true, false, true)}>Approve for session</Button>}
         <Button size="sm" variant="outline" disabled={busy} onClick={() => onAnswer(false)}><X className="size-4" />{cloud ? 'Keep it local' : send ? "Don't send" : 'Refuse'}</Button>
         {tool === 'run_command' && step.protected && <Button size="sm" variant="ghost" className="ms-auto text-muted-foreground" disabled={busy} onClick={() => onAnswer(true, true)}>Run without protection</Button>}
       </div>
@@ -255,8 +256,36 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
     queryKey: ['agent-run', runId],
     queryFn: () => getAgentRun(runId!),
     enabled: !!runId,
-    refetchInterval: q => (q.state.data && !isActive(q.state.data.status) ? false : 700),
+    refetchInterval: q => (q.state.data && !isActive(q.state.data.status) ? false : typeof EventSource !== 'undefined' ? 2500 : 700),
   })
+
+  // Live updates via SSE so approvals and step transitions land immediately without waiting for the poll tick.
+  useEffect(() => {
+    if (!runId || !run || !isActive(run.status) || typeof EventSource === 'undefined') return
+    const es = new EventSource(`/api/agent/runs/${encodeURIComponent(runId)}/events`)
+    es.addEventListener('step', ev => {
+      try {
+        const step = JSON.parse((ev as MessageEvent).data) as AgentStep
+        qc.setQueryData<AgentRun>(['agent-run', runId], prev => {
+          if (!prev) return prev
+          const idx = prev.steps.findIndex(s => s.id === step.id)
+          const steps = idx >= 0 ? prev.steps.map((s, i) => (i === idx ? step : s)) : [...prev.steps, step]
+          return { ...prev, steps }
+        })
+      } catch { /* ignore malformed event */ }
+    })
+    es.addEventListener('status', ev => {
+      try {
+        const { status, modelCalls } = JSON.parse((ev as MessageEvent).data) as { status: AgentRun['status']; modelCalls: number }
+        qc.setQueryData<AgentRun>(['agent-run', runId], prev => (prev ? { ...prev, status, modelCalls } : prev))
+        if (!isActive(status)) {
+          es.close()
+          void qc.invalidateQueries({ queryKey: ['agent-run', runId] })
+        }
+      } catch { /* ignore malformed event */ }
+    })
+    return () => { es.close() }
+  }, [runId, run?.status, qc])
 
   // A finished run is written into History once.
   useEffect(() => {
@@ -318,10 +347,18 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
   const stepCount = run?.steps.length
   useEffect(() => { bottom.current?.scrollIntoView?.({ block: 'nearest' }) }, [runId, stepCount])
 
-  const answer = async (stepId: number, ok: boolean, unprotected?: boolean) => {
+  const answer = async (stepId: number, ok: boolean, unprotected?: boolean, session?: boolean) => {
     if (!run) return
     setAnswering(true)
-    try { await approveAgentStep(run.id, stepId, ok, unprotected) } catch (e) { toast.error(e instanceof Error ? e.message : 'Could not send your answer') } finally { setAnswering(false) }
+    try {
+      await approveAgentStep(run.id, stepId, ok, unprotected, session)
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Could not send your answer'
+      if (!/nothing is waiting/i.test(msg)) toast.error(msg)
+    } finally {
+      setAnswering(false)
+      void qc.invalidateQueries({ queryKey: ['agent-run', run.id] })
+    }
   }
 
   const pickCloudHelp = (v: CloudHelp) => {
@@ -440,10 +477,11 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
           <FolderOpen className="size-3.5 shrink-0" aria-hidden /><span className="truncate">{folderName}</span>
         </span>
         {run.onCloud && <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px]"><Cloud className="size-3" aria-hidden />Cloud</span>}
+        {run.sessionApproved && <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px]"><Check className="size-3" aria-hidden />Session approved</span>}
         <span className="flex-1" />
         <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums" title="Steps used">{run.modelCalls}/{run.maxSteps}</span>
         {active
-          ? <Button size="sm" variant="destructive" onClick={() => void stopAgentRun(run.id)}><Square className="size-3.5" />Stop</Button>
+          ? <Button size="sm" variant="destructive" onClick={() => void stopAgentRun(run.id).finally(() => qc.invalidateQueries({ queryKey: ['agent-run', run.id] }))}><Square className="size-3.5" />Stop</Button>
           : <Button size="sm" variant="outline" onClick={() => { if (onBack) return onBack(); setRunId(null); setTask(''); setTurns([]); setReply(''); setError(''); history.current = { messages: [], id: null }; onThread?.(null) }}>{onBack ? backLabel : 'New task'}</Button>}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6">
@@ -457,7 +495,7 @@ export function AgentPanel({ model, mode, onSaved, attach, onBack, backLabel = '
               <Changes run={t} />
             </div>
           ))}
-          {pending && <ApprovalCard step={pending} busy={answering} onAnswer={(ok, unprotected) => void answer(pending.id, ok, unprotected)} />}
+          {pending && <ApprovalCard step={pending} busy={answering} onAnswer={(ok, unprotected, session) => void answer(pending.id, ok, unprotected, session)} />}
           {active && !pending && <p className="px-2 text-sm text-muted-foreground">Working…</p>}
           <div ref={bottom} />
         </div>

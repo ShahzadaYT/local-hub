@@ -177,15 +177,22 @@ export async function runHubMode(mode: HubMode, messages: ChatMessage[], deps: H
     return done(answer, ['cloud']);
   }
 
+  if (mode === 'escalate') {
+    try {
+      const draft = await deps.local(messages);
+      if (!needsEscalation(draft)) return done(draft, ['local']);
+      const cloud = await deps.cloud(messages, { answer: true });
+      if (cloud && isUsable(cloud)) return done(cloud, ['local', 'escalated-to-cloud']);
+      return done(draft, ['local', 'escalation-failed']);
+    } catch (localErr) {
+      const cloud = await deps.cloud(messages, { answer: true });
+      if (cloud && isUsable(cloud)) return done(cloud, ['local-unavailable', 'cloud']);
+      throw localErr;
+    }
+  }
+
   const draft = await deps.local(messages);
   if (mode === 'private') return done(draft, ['local']);
-
-  if (mode === 'escalate') {
-    if (!needsEscalation(draft)) return done(draft, ['local']);
-    const cloud = await deps.cloud(messages, { answer: true });
-    if (cloud && isUsable(cloud)) return done(cloud, ['local', 'escalated-to-cloud']);
-    return done(draft, ['local', 'escalation-failed']);
-  }
 
   // Only finished text is reviewed: a tool step is judged by what the tool returns.
   if (hasToolCalls(draft)) return done(draft, ['local', 'tool-call']);

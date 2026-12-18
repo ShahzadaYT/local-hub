@@ -32,6 +32,9 @@ export interface FallbackEntry {
   contextWindow?: number | null
   supportsVision: boolean
   supportsTools: boolean
+  probeStatus?: 'working' | 'unavailable' | null
+  probeLatencyMs?: number | null
+  isNew?: boolean
   source?: 'catalog' | 'custom' | 'discovered'
   keyId?: number | null
   keyLabel?: string | null

@@ -45,6 +45,8 @@ export interface AgentRun {
   onCloud?: boolean
   /** files this run created or changed */
   changed?: string[]
+  /** the person approved guarded tools for this session */
+  sessionApproved?: boolean
   undone?: boolean
   steps: AgentStep[]
 }
@@ -59,8 +61,8 @@ export const isActive = (s: RunStatus) => s === 'running' || s === 'waiting'
 export const startAgentRun = (body: { task: string; folder: string; model?: string; mode?: string; maxSteps?: number; allowWeb?: boolean; skills?: string[]; followUp?: string; cloudHelp?: CloudHelp }) =>
   apiFetch<AgentRun>('/api/agent/runs', { method: 'POST', body: JSON.stringify(body) })
 export const getAgentRun = (id: string) => apiFetch<AgentRun>(`/api/agent/runs/${id}`)
-export const approveAgentStep = (id: string, stepId: number, approve: boolean, unprotected = false) =>
-  apiFetch<{ success: boolean }>(`/api/agent/runs/${id}/approve`, { method: 'POST', body: JSON.stringify({ stepId, approve, ...(unprotected ? { unprotected } : {}) }) })
+export const approveAgentStep = (id: string, stepId: number, approve: boolean, unprotected = false, session = false) =>
+  apiFetch<{ success: boolean }>(`/api/agent/runs/${id}/approve`, { method: 'POST', body: JSON.stringify({ stepId, approve, ...(unprotected ? { unprotected } : {}), ...(session ? { session } : {}) }) })
 export const undoAgentRun = (id: string) =>
   apiFetch<{ restored: string[]; skipped: string[] }>(`/api/agent/runs/${id}/undo`, { method: 'POST', body: '{}' })
 export const stopAgentRun = (id: string) =>

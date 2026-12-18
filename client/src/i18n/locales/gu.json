@@ -188,7 +188,9 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "હમણાં ચાલી શકે તેવા મોડેલ જ બતાવો",
     "readyOnlyModelsHelp": "મોડેલની યાદી લોડ કરતી એપ્સ, જેમ કે Open WebUI, ફક્ત એવા મોડેલ જુએ છે જે અત્યારે વિનંતી લઈ શકે છે. મોડેલ તૈયાર થતાં જ ફરી દેખાય છે. એપ હજુ પણ સંપૂર્ણ યાદી માંગી શકે છે.",
-    "updateNowSlow": "સામાન્ય કરતાં વધુ સમય લાગી રહ્યો છે. પૂરું થતાં પેજ ફરી લોડ થશે."
+    "updateNowSlow": "સામાન્ય કરતાં વધુ સમય લાગી રહ્યો છે. પૂરું થતાં પેજ ફરી લોડ થશે.",
+    "sectionExtensions": "Extensions",
+    "sectionSkills": "Skills"
   },
   "models": {
     "title": "મોડલ્સ",

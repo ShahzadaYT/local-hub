@@ -1341,6 +1341,35 @@ export function applyReliabilityFloor(chain: ChainRow[]): ChainRow[] {
  * faithful reflection of the user's picked strategy, not a re-sampled draw each
  * request. Priority mode is deterministic either way.
  */
+/** Models whose latest proactive probes within 6h are all 'unavailable' (none 'working'). */
+function probedUnavailableKeys(): Set<string> {
+  const unavailable = new Set<string>();
+  const working = new Set<string>();
+  try {
+    const cutoff = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
+    const rows = getDb().prepare(
+      `SELECT platform, model_id, endpoint_scope, status FROM model_probe_status WHERE last_probed_at >= ?`,
+    ).all(cutoff) as Array<{ platform: string; model_id: string; endpoint_scope: string; status: string }>;
+    for (const r of rows) {
+      const k = `${r.platform}\0${r.model_id}\0${r.endpoint_scope ?? ''}`;
+      if (r.status === 'working') working.add(k);
+      else if (r.status === 'unavailable') unavailable.add(k);
+    }
+    for (const k of working) unavailable.delete(k);
+  } catch { /* minimal test DBs without model_probe_status */ }
+  return unavailable;
+}
+
+function demoteUnavailable(chain: ChainRow[], tier: (e: ChainRow) => number): ChainRow[] {
+  const down = probedUnavailableKeys();
+  if (down.size === 0) return chain;
+  const isDown = (e: ChainRow) => (down.has(`${e.platform}\0${e.model_id}\0${e.endpoint_scope ?? ''}`) ? 1 : 0);
+  return chain
+    .map((e, i) => ({ e, i, d: isDown(e) }))
+    .sort((a, b) => tier(a.e) - tier(b.e) || a.d - b.d || a.i - b.i)
+    .map(x => x.e);
+}
+
 function orderChain(chain: ChainRow[], strategy: RoutingStrategy, sampled = true, task?: 'code' | 'chat'): ChainRow[] {
   // Tier first, always: it is the one ordering input that score must not be able
   // to override (see ChainRow.match_tier). Zero for every chain built anywhere
@@ -1375,12 +1404,15 @@ function orderChain(chain: ChainRow[], strategy: RoutingStrategy, sampled = true
     // the order the user arranged (tier still dominates as the outer sort key,
     // and the raw priority remains the tiebreaker); the difference is that one
     // penalty position now means what it says — one position.
-    return chain
-      .map((e, i) => ({ e, i }))
-      .sort((a, b) => a.e.priority - b.e.priority || a.i - b.i)
-      .map(({ e, i }, rank) => ({ e, i, eff: rank + 1 + getPenalty(e.model_db_id) }))
-      .sort((a, b) => tier(a.e) - tier(b.e) || a.eff - b.eff || a.e.priority - b.e.priority || a.i - b.i)
-      .map(x => x.e);
+    return demoteUnavailable(
+      chain
+        .map((e, i) => ({ e, i }))
+        .sort((a, b) => a.e.priority - b.e.priority || a.i - b.i)
+        .map(({ e, i }, rank) => ({ e, i, eff: rank + 1 + getPenalty(e.model_db_id) }))
+        .sort((a, b) => tier(a.e) - tier(b.e) || a.eff - b.eff || a.e.priority - b.e.priority || a.i - b.i)
+        .map(x => x.e),
+      tier,
+    );
   }
 
   // Task-type bias (#1127): a client-declared/derived task type moves part of
@@ -1403,12 +1435,15 @@ function orderChain(chain: ChainRow[], strategy: RoutingStrategy, sampled = true
   const keyCounts = usableKeyCountsByPlatform(getDb());
   const headroomCfg = getHeadroomThresholds();
 
-  return chain
-    .map(e => ({ e, s: scoreChainEntry(e, weights, intelMin, intelMax, sampled, keyCounts, headroomCfg).score }))
-    // Higher score first WITHIN a tier; manual priority breaks ties so the chain
-    // still matters.
-    .sort((a, b) => tier(a.e) - tier(b.e) || b.s - a.s || a.e.priority - b.e.priority)
-    .map(x => x.e);
+  return demoteUnavailable(
+    chain
+      .map(e => ({ e, s: scoreChainEntry(e, weights, intelMin, intelMax, sampled, keyCounts, headroomCfg).score }))
+      // Higher score first WITHIN a tier; manual priority breaks ties so the chain
+      // still matters.
+      .sort((a, b) => tier(a.e) - tier(b.e) || b.s - a.s || a.e.priority - b.e.priority)
+      .map(x => x.e),
+    tier,
+  );
 }
 
 export interface ResolvedChain {

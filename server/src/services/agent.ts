@@ -3,7 +3,7 @@ import path from 'node:path';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { Agent, fetch as pinnedFetch } from 'undici';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { AgentExtensions } from './mcp-client.js';
 import { runSearch } from './search.js';
@@ -89,6 +89,8 @@ export interface AgentRun {
   changed?: string[];
   /** shadow checkpoints of the folder: before the run, and after the last command it ran */
   checkpoint?: { base: string; last: string };
+  /** the person approved guarded tools for this session */
+  sessionApproved?: boolean;
   /** the person pressed Undo on this run */
   undone?: boolean;
   steps: AgentStep[];
@@ -299,7 +301,7 @@ async function fetchPage(raw: string, signal: AbortSignal): Promise<string> {
 
 function killTree(pid: number | undefined) {
   if (!pid) return;
-  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore' });
+  if (process.platform === 'win32') spawn('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true });
   else { try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } } }
 }
 
@@ -309,10 +311,10 @@ export function commandEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Process
   return Object.fromEntries(Object.entries(env).filter(([k]) => ENV_ALLOW.test(k) && !/key|secret|token|password|passwd|credential/i.test(k)));
 }
 
-function runCommand(command: string, cwd: string, signal: AbortSignal, safe: boolean): Promise<string> {
-  const box = safe ? protect(cwd, command) : null;
+async function runCommand(command: string, cwd: string, signal: AbortSignal, safe: boolean): Promise<string> {
+  const box = safe ? await protect(cwd, command) : null;
   // It was approved as a protected command; never quietly run it with more rights than that.
-  if (safe && !box) return Promise.reject(new AgentError('Protected mode could not start for this folder, so the command was not run.'));
+  if (safe && !box) throw new AgentError('Protected mode could not start for this folder, so the command was not run.');
   return new Promise<string>(resolve => {
     // No stdin: nobody can answer a prompt here, so a command that asks one must fail instead of hanging.
     const env = { ...commandEnv(), GIT_TERMINAL_PROMPT: '0', ...box?.env };
@@ -331,10 +333,10 @@ function runCommand(command: string, cwd: string, signal: AbortSignal, safe: boo
     const done = (code: number | null) => {
       clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
-      box?.release();
       const hint = box && code !== 0 && /access is denied|EPERM|EACCES|permission denied/i.test(out)
         ? '\n[This ran in protected mode, which only allows changes inside the working folder. If the command needs to install something for the whole PC, tell the person to press "Run without protection".]' : '';
-      resolve(`exit code ${code ?? 'none'}\n${clip(out.trim() || '(no output)')}${hint}`);
+      const reply = `exit code ${code ?? 'none'}\n${clip(out.trim() || '(no output)')}${hint}`;
+      void Promise.resolve(box?.release()).finally(() => resolve(reply));
     };
     child.on('error', e => { out += String(e); done(null); });
     child.on('close', done);
@@ -528,6 +530,7 @@ export function startRun(
   };
   if (parent && hasReadPc(parent)) run.readPc = true;
   if (parent?.cloudOk) run.cloudOk = true;
+  if (parent?.sessionApproved) run.sessionApproved = true;
   // A cloud model took over this conversation because the chosen one could not do it. It keeps the
   // conversation, unless the person picks Local or a particular model for the next message.
   if (parent?.onCloud && input.mode !== 'private' && !opts.routing?.privateOnly() && (!input.model || input.model === 'auto')) {
@@ -734,9 +737,9 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
     if (signal.aborted) throw new DOMException('stopped', 'AbortError');
     const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt(run, exts, skills) }, ...prior, { role: 'user', content: run.task }];
     const fit = { cut: 0 };
-    if (!run.checkpoint) { const base = checkpoint(run.folder, `before: ${run.task}`); if (base) run.checkpoint = { base, last: base }; }
+    if (!run.checkpoint) { const base = await checkpoint(run.folder, `before: ${run.task}`); if (base) run.checkpoint = { base, last: base }; }
     /** After a command ran: snapshot, so Undo can put back what it changed. */
-    const snap = (what: string) => { if (run.checkpoint) { const c = checkpoint(run.folder, `after: ${what}`); if (c) { run.checkpoint.last = c; persist(run); } } };
+    const snap = async (what: string) => { if (run.checkpoint) { const c = await checkpoint(run.folder, `after: ${what}`); if (c) { run.checkpoint.last = c; persist(run); } } };
     transcripts.set(run.id, messages);
     const tools = [
       ...toolSchemas(run.allowWeb, skills.length > 0),
@@ -789,11 +792,12 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
         // Before it calls the job done: if it changed files and the folder has checks, run them.
         const cmd = run.changed?.length && checkRounds < MAX_CHECK_ROUNDS && checksAllowed !== false ? detectCheck(run.folder) : null;
         if (cmd) {
-          const step = addStep(run, { kind: 'tool', tool: 'run_command', args: { command: cmd }, needsApproval: checksAllowed === null, status: checksAllowed === null ? 'pending' : 'approved', protected: canProtect(run.folder) });
+          if (checksAllowed === null && run.sessionApproved) checksAllowed = true;
+          const step = addStep(run, { kind: 'tool', tool: 'run_command', args: { command: cmd }, needsApproval: checksAllowed === null, status: checksAllowed === null ? 'pending' : 'approved', protected: await canProtect(run.folder) });
           if (checksAllowed === null) checksAllowed = await ask(step);
           if (checksAllowed) {
             checkRounds++;
-            try { step.result = clip(await executeTool(run, 'run_command', { command: cmd }, signal, step.protected === true, exts, skills), 12_000); step.status = 'done'; snap(cmd.slice(0, 80)); }
+            try { step.result = clip(await executeTool(run, 'run_command', { command: cmd }, signal, step.protected === true, exts, skills), 12_000); step.status = 'done'; await snap(cmd.slice(0, 80)); }
             catch (e) { if (signal.aborted) throw e; step.result = `exit code none\n${e instanceof Error ? e.message : String(e)}`; step.status = 'failed'; }
             const verdict = readCheckResult(step.result);
             if (!verdict.ok && run.modelCalls < run.maxSteps) {
@@ -866,9 +870,9 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
         try { applyEdit(safePath(run.folder, String(call.args.path ?? '')), String(call.args.old_text ?? ''), String(call.args.new_text ?? '')); }
         catch (e) { invalid = e instanceof Error ? e.message : String(e); }
       }
-      const needs = !invalid && (needsApproval(call.name)
+      const needs = !invalid && !run.sessionApproved && (needsApproval(call.name)
         || (WEB_TOOLS.has(call.name) && (run.readPc || run.steps.some(s => s.kind === 'tool' && s.status === 'done' && readsThisPc(s.tool)))));
-      const step = addStep(run, { kind: 'tool', tool: call.name, args: call.args, needsApproval: needs, status: needs ? 'pending' : 'approved', ...(call.name === 'run_command' ? { protected: canProtect(run.folder) } : {}) });
+      const step = addStep(run, { kind: 'tool', tool: call.name, args: call.args, needsApproval: needs, status: needs ? 'pending' : 'approved', ...(call.name === 'run_command' ? { protected: await canProtect(run.folder) } : {}) });
       if (needs && !(await ask(step))) {
         step.result = 'The person refused this action.';
         answer('The person refused this action. Choose another way or finish.');
@@ -879,7 +883,7 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
         step.result = clip(await executeTool(run, call.name, call.args, signal, step.protected === true, exts, skills), 12_000);
         step.status = 'done';
         failures = 0;
-        if (call.name === 'run_command') snap(String(call.args.command ?? '').slice(0, 80));
+        if (call.name === 'run_command') await snap(String(call.args.command ?? '').slice(0, 80));
       } catch (e) {
         if (signal.aborted) { step.status = 'failed'; step.result = 'stopped'; throw new DOMException('stopped', 'AbortError'); }
         step.status = 'failed';
@@ -904,7 +908,7 @@ async function loop(run: AgentRun, chat: ChatFn, ctl: AbortController, openExten
 }
 
 /** Put back the files a finished run changed. */
-export function undoRunChanges(runId: string): { restored: string[]; skipped: string[] } {
+export async function undoRunChanges(runId: string): Promise<{ restored: string[]; skipped: string[] }> {
   const stored = runs.has(runId) ? null : loadRun(runId);
   const run = runs.get(runId) ?? stored?.run;
   if (!run) throw new AgentError('Run not found');
@@ -914,7 +918,7 @@ export function undoRunChanges(runId: string): { restored: string[]; skipped: st
   const result = run.changed?.length ? undoFiles(runId, rel => safePath(run.folder, rel)) : { restored: [], skipped: [] };
   // What commands changed (installs, scripts, git) comes back from the checkpoints.
   if (cp) {
-    const more = restoreBetween(run.folder, cp.base, cp.last, new Set((run.changed ?? []).map(f => f.split(path.sep).join('/'))));
+    const more = await restoreBetween(run.folder, cp.base, cp.last, new Set((run.changed ?? []).map(f => f.split(path.sep).join('/'))));
     result.restored.push(...more.restored.filter(f => !result.restored.includes(f)));
     result.skipped.push(...more.skipped.filter(f => !result.skipped.includes(f)));
   }
@@ -924,12 +928,15 @@ export function undoRunChanges(runId: string): { restored: string[]; skipped: st
 }
 
 /** Answer the pending approval. Returns false when nothing is waiting for that step. */
-export function answerApproval(runId: string, stepId: number, approve: boolean, unprotected = false): boolean {
+export function answerApproval(runId: string, stepId: number, approve: boolean, unprotected = false, session = false): boolean {
   const p = approvals.get(runId);
   if (!p || p.stepId !== stepId) return false;
-  if (approve && unprotected) {
-    const step = runs.get(runId)?.steps.find(x => x.id === stepId);
-    if (step) step.protected = false;
+  const run = runs.get(runId);
+  const step = run?.steps.find(x => x.id === stepId);
+  if (approve && unprotected && step) step.protected = false;
+  if (approve && session && run && step && step.tool !== 'use_cloud' && step.tool !== 'send_to_cloud') {
+    run.sessionApproved = true;
+    persist(run);
   }
   p.resolve(approve);
   return true;

@@ -11,19 +11,19 @@ afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 const read = (f: string) => fs.readFileSync(path.join(dir, f), 'utf8');
 
 describe('checkpoints', () => {
-  it('restores changed files, removes created ones, and leaves files edited since alone', () => {
+  it('restores changed files, removes created ones, and leaves files edited since alone', async () => {
     fs.writeFileSync(path.join(dir, 'keep.txt'), 'original');
     fs.writeFileSync(path.join(dir, 'later.txt'), 'original');
     fs.writeFileSync(path.join(dir, '.gitignore'), 'ignored.txt\n');
-    const base = checkpoint(dir, 'base')!;
+    const base = (await checkpoint(dir, 'base'))!;
     expect(base).toMatch(/^[0-9a-f]{40}$/);
     fs.writeFileSync(path.join(dir, 'keep.txt'), 'by command');
     fs.writeFileSync(path.join(dir, 'later.txt'), 'by command');
     fs.writeFileSync(path.join(dir, 'new.txt'), 'new');
     fs.writeFileSync(path.join(dir, 'ignored.txt'), 'x');
-    const last = checkpoint(dir, 'after')!;
+    const last = (await checkpoint(dir, 'after'))!;
     fs.writeFileSync(path.join(dir, 'later.txt'), 'edited by a person afterwards');
-    const r = restoreBetween(dir, base, last);
+    const r = await restoreBetween(dir, base, last);
     expect(r.restored.sort()).toEqual(['keep.txt', 'new.txt']);
     expect(r.skipped).toEqual(['later.txt']);
     expect(read('keep.txt')).toBe('original');
@@ -49,7 +49,7 @@ describe('Undo covers run_command', () => {
     }
     expect(run.status).toBe('done');
     expect(read('keep.txt')).toBe('changed');
-    const undone = undoRunChanges(run.id);
+    const undone = await undoRunChanges(run.id);
     expect(undone.restored.sort()).toEqual(['keep.txt', 'made.txt']);
     expect(read('keep.txt')).toBe('original');
     expect(fs.existsSync(path.join(dir, 'made.txt'))).toBe(false);

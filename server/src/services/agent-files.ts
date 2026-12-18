@@ -71,30 +71,30 @@ function closest(text: string, oldText: string): string {
   return `\nClosest lines in the file:\n${lines.slice(from, to).map((l, i) => `${from + i + 1}\t${l}`).join('\n')}`;
 }
 
-const SKIP_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', 'dist', 'build', '.next']);
+const SKIP_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', 'dist', 'build', '.next', '.localhub-tmp']);
 const MAX_HITS = 60;
 const MAX_FILES = 4000;
 const MAX_FILE_BYTES = 1024 * 1024;
 
 /** Case-insensitive search of file names and text under `dir`. Links are not followed. */
-export function searchFiles(dir: string, query: string): string {
+export async function searchFiles(dir: string, query: string): Promise<string> {
   const q = query.toLowerCase();
   const hits: string[] = [];
   let files = 0;
   let cut = false;
-  const walk = (d: string) => {
+  const walk = async (d: string): Promise<void> => {
     let entries: fs.Dirent[];
-    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    try { entries = await fs.promises.readdir(d, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
       if (hits.length >= MAX_HITS || files >= MAX_FILES) { cut = true; return; }
       const full = path.join(d, e.name);
-      if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) walk(full); continue; }
+      if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) await walk(full); continue; }
       if (!e.isFile()) continue;
       files++;
       const rel = path.relative(dir, full).split(path.sep).join('/');
       if (e.name.toLowerCase().includes(q)) hits.push(`${rel}  (file name matches)`);
       let buf: Buffer;
-      try { if (fs.statSync(full).size > MAX_FILE_BYTES) continue; buf = fs.readFileSync(full); } catch { continue; }
+      try { if ((await fs.promises.stat(full)).size > MAX_FILE_BYTES) continue; buf = await fs.promises.readFile(full); } catch { continue; }
       if (buf.subarray(0, 2000).includes(0)) continue; // binary
       const lines = buf.toString('utf8').split(/\r?\n/);
       for (let i = 0; i < lines.length && hits.length < MAX_HITS; i++) {
@@ -102,7 +102,7 @@ export function searchFiles(dir: string, query: string): string {
       }
     }
   };
-  walk(dir);
+  await walk(dir);
   if (hits.length === 0) return `No matches for "${query}".`;
   return hits.join('\n') + (cut || hits.length >= MAX_HITS ? '\n…[more matches not shown; search for something more specific]' : '');
 }

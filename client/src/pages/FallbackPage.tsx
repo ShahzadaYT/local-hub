@@ -112,6 +112,7 @@ export default function FallbackPage() {
   const [search, setSearch] = useState('')
   const [filterVision, setFilterVision] = useState(false)
   const [filterTools, setFilterTools] = useState(false)
+  const [filterWorking, setFilterWorking] = useState(false)
   const [minContext, setMinContext] = useState(0)
 
   // The table edits the ACTIVE chain, so it is part of this query's identity
@@ -236,6 +237,21 @@ export default function FallbackPage() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['fallback', 'routing'] }),
   })
 
+  const testModelsMutation = useMutation({
+    mutationFn: () => apiFetch<{ outcomes: Array<{ status: string }> }>('/api/health/probe-models', {
+      method: 'POST',
+      body: JSON.stringify({ all: true }),
+    }),
+    onSuccess: (res) => {
+      const outcomes = res?.outcomes ?? []
+      const working = outcomes.filter(o => o.status === 'working').length
+      const unavailable = outcomes.filter(o => o.status === 'unavailable').length
+      toast.success(`Tested ${outcomes.length} models: ${working} working, ${unavailable} unavailable`)
+      queryClient.invalidateQueries({ queryKey: ['fallback'] })
+      queryClient.invalidateQueries({ queryKey: ['health'] })
+    },
+  })
+
   const strategy: RoutingStrategy = routing?.strategy ?? 'balanced'
   // PUT /fallback/routing needs the strategy with every option change. Until
   // the routing query has answered, the only value at hand is the 'balanced'
@@ -303,14 +319,15 @@ export default function FallbackPage() {
   // unfiltered manual chain (reordering a filtered subset would be ambiguous).
   const rankByKey = useMemo(() => new Map(orderedGroups.map((g, i) => [g.key, i + 1])), [orderedGroups])
   const query = search.trim().toLowerCase()
-  const filtersActive = query !== '' || filterVision || filterTools || minContext > 0
+  const filtersActive = query !== '' || filterVision || filterTools || filterWorking || minContext > 0
   const visibleGroups = useMemo(() => orderedGroups.filter(g => {
     if (filterVision && !g.members.some(m => m.supportsVision)) return false
     if (filterTools && !g.members.some(m => m.supportsTools)) return false
+    if (filterWorking && !g.members.some(m => m.probeStatus === 'working')) return false
     if (minContext > 0 && groupMaxContext(g.members) < minContext) return false
     if (query && !groupMatchesQuery(g, query)) return false
     return true
-  }), [orderedGroups, filterVision, filterTools, minContext, query])
+  }), [orderedGroups, filterVision, filterTools, filterWorking, minContext, query])
   // Sorting by the On column (#2162) only reorders the view: ranks and the
   // saved chain are untouched. Like filtering, it turns drag-to-reorder off,
   // since dragging within a re-sorted list would not map onto the chain.
@@ -341,6 +358,7 @@ export default function FallbackPage() {
     setSearch('')
     setFilterVision(false)
     setFilterTools(false)
+    setFilterWorking(false)
     setMinContext(0)
   }
 
@@ -665,6 +683,13 @@ export default function FallbackPage() {
                 >
                   {t('models.tools')}
                 </button>
+                <button
+                  onClick={() => setFilterWorking(v => !v)}
+                  aria-pressed={filterWorking}
+                  className={`px-3 py-1.5 text-xs rounded-lg border transition-colors ${filterWorking ? 'bg-foreground text-background border-foreground font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}
+                >
+                  Working
+                </button>
                 <div className="inline-flex items-center gap-1 rounded-xl border p-1" role="group" aria-label={t('models.ctxTitle')}>
                   {CTX_BUCKETS.map(b => (
                     <button
@@ -696,6 +721,14 @@ export default function FallbackPage() {
                     </button>
                   </Tooltip>
                 </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => testModelsMutation.mutate()}
+                  disabled={testModelsMutation.isPending}
+                >
+                  {testModelsMutation.isPending ? 'Testing…' : 'Test models'}
+                </Button>
               </div>
             </div>
 

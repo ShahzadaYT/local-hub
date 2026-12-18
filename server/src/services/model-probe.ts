@@ -108,7 +108,14 @@ interface ProbeCandidateRow extends ProbeCandidate {
   lastProbedAt: string | null;
 }
 
-export function selectProbeCandidates(db: Db, limit: number, now = Date.now()): ProbeCandidateRow[] {
+export function selectProbeCandidates(
+  db: Db,
+  limit: number,
+  now = Date.now(),
+  opts?: { force?: boolean; platform?: string },
+): ProbeCandidateRow[] {
+  const platformFilter = opts?.platform ? 'AND m.platform = ?' : '';
+  const params: unknown[] = [...(opts?.platform ? [opts.platform] : []), limit * 8];
   const rows = db.prepare(`
     SELECT m.id AS modelDbId, m.platform, m.model_id AS modelId, m.endpoint_scope AS endpointScope,
            k.id AS keyId, COALESCE(p.last_probed_at, '') AS lastProbedAt
@@ -117,10 +124,10 @@ export function selectProbeCandidates(db: Db, limit: number, now = Date.now()): 
      LEFT JOIN model_probe_status p
             ON p.platform = m.platform AND p.model_id = m.model_id
            AND p.endpoint_scope = m.endpoint_scope AND p.key_id = k.id
-     WHERE m.enabled = 1
+     WHERE m.enabled = 1 ${platformFilter}
      ORDER BY (p.last_probed_at IS NULL) DESC, p.last_probed_at ASC, m.id ASC, k.id ASC
      LIMIT ?
-  `).all(limit * 8) as Array<{
+  `).all(...params) as Array<{
     modelDbId: number; platform: string; modelId: string; endpointScope: string;
     keyId: number; lastProbedAt: string;
   }>;
@@ -128,7 +135,7 @@ export function selectProbeCandidates(db: Db, limit: number, now = Date.now()): 
   const out: ProbeCandidateRow[] = [];
   for (const row of rows) {
     if (out.length >= limit) break;
-    if (row.lastProbedAt) {
+    if (!opts?.force && row.lastProbedAt) {
       const seen = Date.parse(row.lastProbedAt.includes('T') ? row.lastProbedAt : row.lastProbedAt.replace(' ', 'T') + 'Z');
       if (Number.isFinite(seen) && now - seen < MODEL_PROBE_STALE_MS) continue;
     }
@@ -252,6 +259,9 @@ export interface ProbePassOptions extends ModelProbeRequestDeps {
   now?: number;
   jitter?: () => number; // [0, 1), defaults to Math.random
   maxProbes?: number;
+  force?: boolean;
+  platform?: string;
+  concurrency?: number;
   select?: (limit: number, now: number) => ProbeCandidate[];
 }
 
@@ -261,40 +271,47 @@ export async function runModelProbePass(opts: ProbePassOptions = {}): Promise<Pr
   const now = opts.now ?? Date.now();
   const jitter = opts.jitter ?? Math.random;
   const maxProbes = opts.maxProbes ?? getMaxProbesPerPass();
-  const select = opts.select ?? ((limit: number, at: number) => selectProbeCandidates(getDb(), limit, at));
+  const select = opts.select ?? ((limit: number, at: number) => selectProbeCandidates(getDb(), limit, at, { force: opts.force, platform: opts.platform }));
 
   const candidates = select(maxProbes, now);
+  const ready: ProbeCandidate[] = [];
+  for (const candidate of candidates) {
+    if (ready.length >= maxProbes) break;
+    if (!opts.force) {
+      const key = stateKey(candidate);
+      const state = probeState.get(key);
+      if (!state) {
+        // First sighting after boot: schedule, don't probe (restart stagger).
+        probeState.set(key, { failures: 0, nextProbeAtMs: now + Math.floor(jitter() * FIRST_PROBE_STAGGER_MS) });
+        continue;
+      }
+      if (now < state.nextProbeAtMs) continue;
+    }
+    ready.push(candidate);
+  }
+
   const probed: ProbeCandidate[] = [];
   const outcomes: ProbePassResult['outcomes'] = [];
+  const workers = opts.force ? Math.min(Math.max(1, opts.concurrency ?? 4), 8, Math.max(1, ready.length)) : 1;
+  let nextIdx = 0;
 
-  for (const candidate of candidates) {
-    if (probed.length >= maxProbes) break;
-    const key = stateKey(candidate);
-    const state = probeState.get(key);
-    if (!state) {
-      // First sighting after boot: schedule, don't probe (restart stagger).
-      probeState.set(key, { failures: 0, nextProbeAtMs: now + Math.floor(jitter() * FIRST_PROBE_STAGGER_MS) });
-      continue;
-    }
-    if (now < state.nextProbeAtMs) continue;
-
+  const runOne = async (candidate: ProbeCandidate) => {
     probed.push(candidate);
     const outcome = await probeModel(candidate, opts);
     outcomes.push({ ...candidate, outcome });
-
+    const key = stateKey(candidate);
     if (outcome.status === 'unavailable') {
+      const state = probeState.get(key) ?? { failures: 0, nextProbeAtMs: now };
       state.failures++;
       const backoff = Math.min(PROBE_BACKOFF_BASE_MS * 2 ** (state.failures - 1), PROBE_BACKOFF_MAX_MS);
       state.nextProbeAtMs = now + backoff;
+      probeState.set(key, state);
       providerLog(
         'warn',
         `[ModelProbe] ${candidate.platform}/${candidate.modelId} (key ${candidate.keyId}) unavailable: ${outcome.error ?? 'unknown error'}`,
         { provider: candidate.platform, event: 'model_probe_unavailable' },
       );
     } else {
-      // A model that answered is healthy, so its pacing resets: re-probing a
-      // working model harder would only burn the free quota the probe exists
-      // to conserve.
       probeState.delete(key);
       providerLog(
         'info',
@@ -304,7 +321,14 @@ export async function runModelProbePass(opts: ProbePassOptions = {}): Promise<Pr
       );
     }
     recordProbeResult(getDb(), candidate, outcome);
-  }
+  };
+
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (nextIdx < ready.length) {
+      const c = ready[nextIdx++]!;
+      await runOne(c);
+    }
+  }));
 
   return { probed, outcomes };
 }

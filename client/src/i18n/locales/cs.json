@@ -188,7 +188,9 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "Zobrazovat jen modely, které teď mohou běžet",
     "readyOnlyModelsHelp": "Aplikace, které načítají seznam modelů, například Open WebUI, uvidí jen modely, které právě teď mohou přijmout požadavek. Model se znovu zobrazí, jakmile to bude možné. Aplikace si stále může vyžádat celý seznam.",
-    "updateNowSlow": "Trvá to déle než obvykle. Stránka se po dokončení znovu načte."
+    "updateNowSlow": "Trvá to déle než obvykle. Stránka se po dokončení znovu načte.",
+    "sectionExtensions": "Extensions",
+    "sectionSkills": "Skills"
   },
   "models": {
     "title": "Modely",

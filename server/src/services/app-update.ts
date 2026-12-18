@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 // Releases are tagged v<version>-r<N>. Raise BUILD when cutting a release.
 
 export const BUILD = 29;
+const APP_VERSION = '1.3.0';
 const REPO = 'ShahzadaYT/tandemind';
 
 // Once the repository is public this needs nothing on the PC: GitHub's releases API
@@ -64,10 +65,18 @@ export function buildOf(tag: string): number {
   return m ? Number(m[1]) : 0;
 }
 
+function semverNum(tag: string): number {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(tag.trim());
+  return m ? Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3]) : 0;
+}
+
 function compare(tag: string): UpdateCheck {
   const latest = buildOf(tag);
-  if (!latest) throw new Error('The latest release has no build number, so it cannot be compared.');
-  return { current: BUILD, latest, tag, newer: latest > BUILD };
+  if (latest) return { current: BUILD, latest, tag, newer: latest > BUILD };
+  const semverLatest = semverNum(tag);
+  const semverCurrent = semverNum(APP_VERSION);
+  if (semverLatest > 0) return { current: semverCurrent, latest: semverLatest, tag, newer: semverLatest > semverCurrent };
+  throw new Error('The latest release has no build number, so it cannot be compared.');
 }
 
 export async function checkForUpdate(source: Source = releaseSource()): Promise<UpdateCheck> {

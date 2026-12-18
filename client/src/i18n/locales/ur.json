@@ -188,7 +188,9 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "صرف وہ ماڈلز دکھائیں جو ابھی چل سکتے ہیں",
     "readyOnlyModelsHelp": "ماڈلز کی فہرست لوڈ کرنے والی ایپس، جیسے Open WebUI، صرف وہ ماڈلز دیکھیں گی جو اس وقت درخواست لے سکتے ہیں۔ کوئی ماڈل تیار ہوتے ہی دوبارہ نظر آئے گا۔ ایپ اب بھی پوری فہرست مانگ سکتی ہے۔",
-    "updateNowSlow": "معمول سے زیادہ وقت لگ رہا ہے۔ مکمل ہونے پر صفحہ دوبارہ لوڈ ہوگا۔"
+    "updateNowSlow": "معمول سے زیادہ وقت لگ رہا ہے۔ مکمل ہونے پر صفحہ دوبارہ لوڈ ہوگا۔",
+    "sectionExtensions": "Extensions",
+    "sectionSkills": "Skills"
   },
   "models": {
     "title": "ماڈلز",

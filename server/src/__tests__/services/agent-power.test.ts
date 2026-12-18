@@ -52,14 +52,14 @@ describe('edit_file', () => {
 });
 
 describe('search_files', () => {
-  it('finds names and lines, and skips node_modules and binaries', () => {
+  it('finds names and lines, and skips node_modules and binaries', async () => {
     fs.mkdirSync(path.join(dir, 'src')); fs.mkdirSync(path.join(dir, 'node_modules'));
     fs.writeFileSync(path.join(dir, 'src', 'prices.py'), 'a = 1\nVAT_RATE = 20\n');
     fs.writeFileSync(path.join(dir, 'node_modules', 'x.js'), 'VAT_RATE');
     fs.writeFileSync(path.join(dir, 'blob.bin'), Buffer.from([0, 86, 65, 84]));
-    expect(searchFiles(dir, 'vat_rate')).toBe('src/prices.py:2: VAT_RATE = 20');
-    expect(searchFiles(dir, 'prices')).toContain('src/prices.py  (file name matches)');
-    expect(searchFiles(dir, 'nothing-here')).toContain('No matches');
+    expect(await searchFiles(dir, 'vat_rate')).toBe('src/prices.py:2: VAT_RATE = 20');
+    expect(await searchFiles(dir, 'prices')).toContain('src/prices.py  (file name matches)');
+    expect(await searchFiles(dir, 'nothing-here')).toContain('No matches');
   });
 });
 
@@ -78,15 +78,15 @@ describe('undo', () => {
   };
   it('puts an edited file back as it was before the run and removes a created one', async () => {
     const run = await change();
-    expect(undoRunChanges(run.id)).toEqual({ restored: ['keep.txt', 'new.txt'], skipped: [] });
+    expect(await undoRunChanges(run.id)).toEqual({ restored: ['keep.txt', 'new.txt'], skipped: [] });
     expect(fs.readFileSync(path.join(dir, 'keep.txt'), 'utf8')).toBe('original');
     expect(fs.existsSync(path.join(dir, 'new.txt'))).toBe(false);
-    expect(() => undoRunChanges(run.id)).toThrow('nothing to undo');
+    await expect(undoRunChanges(run.id)).rejects.toThrow('nothing to undo');
   });
   it('leaves a file alone if the person changed it after the agent did', async () => {
     const run = await change();
     fs.writeFileSync(path.join(dir, 'keep.txt'), 'my own newer work');
-    expect(undoRunChanges(run.id)).toEqual({ restored: ['new.txt'], skipped: ['keep.txt'] });
+    expect(await undoRunChanges(run.id)).toEqual({ restored: ['new.txt'], skipped: ['keep.txt'] });
     expect(fs.readFileSync(path.join(dir, 'keep.txt'), 'utf8')).toBe('my own newer work');
   });
 });

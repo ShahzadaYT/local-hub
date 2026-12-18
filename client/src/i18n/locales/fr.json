@@ -188,7 +188,9 @@
     "injectSystemDateAlways": "Toujours",
     "readyOnlyModels": "Afficher uniquement les modèles disponibles maintenant",
     "readyOnlyModelsHelp": "Les applications qui chargent la liste des modèles, comme Open WebUI, ne voient que les modèles capables de traiter une requête maintenant. Un modèle réapparaît dès que possible. Une application peut toujours demander la liste complète.",
-    "updateNowSlow": "Cela prend plus de temps que d'habitude. La page se recharge une fois terminé."
+    "updateNowSlow": "Cela prend plus de temps que d'habitude. La page se recharge une fois terminé.",
+    "sectionExtensions": "Extensions",
+    "sectionSkills": "Skills"
   },
   "models": {
     "title": "Modèles",

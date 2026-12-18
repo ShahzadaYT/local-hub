@@ -121,8 +121,14 @@ healthRouter.post('/quota/:keyId', async (req: Request, res: Response) => {
 // every 30 minutes; this is the manual override — an operator wanting fresh
 // labels immediately instead of waiting for the next pass. Same shape as
 // POST /check-all: the operator pressed the button, so run a full pass.
-healthRouter.post('/probe-models', async (_req: Request, res: Response) => {
-  const result = await runModelProbePass();
+healthRouter.post('/probe-models', async (req: Request, res: Response) => {
+  const body = (req.body ?? {}) as { all?: boolean; platform?: string; maxProbes?: number };
+  const all = body.all === true || typeof body.platform === 'string';
+  const result = await runModelProbePass(all ? {
+    force: true,
+    maxProbes: Math.min(Math.max(1, Number(body.maxProbes) || 50), 100),
+    platform: typeof body.platform === 'string' && body.platform.trim() ? body.platform.trim() : undefined,
+  } : {});
   res.json({
     probed: result.probed.map(c => ({
       platform: c.platform,

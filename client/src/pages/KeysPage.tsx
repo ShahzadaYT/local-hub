@@ -21,6 +21,7 @@ import { PausedKeysBanner } from '@/components/paused-keys-banner'
 import { AddKeyDialog } from '@/components/keys/add-key-dialog'
 import { ExportKeysDialog } from '@/components/keys/export-keys-dialog'
 import { AgentCompatibilitySection } from '@/components/keys/agent-compatibility-section'
+import { toast } from '@/lib/toast'
 
 type KeysTab = 'providers' | 'quotaSignals' | 'apiKey' | 'anthropic' | 'agents'
 const KEYS_TABS: { id: KeysTab; labelKey: string }[] = [
@@ -77,6 +78,24 @@ export default function KeysPage() {
     },
   })
 
+  const testModels = useMutation({
+    mutationFn: () => apiFetch<{ outcomes: Array<{ status: string }> }>('/api/health/probe-models', {
+      method: 'POST',
+      body: JSON.stringify({ all: true }),
+    }),
+    onSuccess: (res) => {
+      const outcomes = res?.outcomes ?? []
+      const working = outcomes.filter(o => o.status === 'working').length
+      const unavailable = outcomes.filter(o => o.status === 'unavailable').length
+      toast.success(`Tested ${outcomes.length} models: ${working} working, ${unavailable} unavailable`)
+      queryClient.invalidateQueries({ queryKey: ['fallback'] })
+      queryClient.invalidateQueries({ queryKey: ['health'] })
+    },
+    onError: (e) => {
+      toast.error(e instanceof Error ? e.message : 'Could not test models')
+    },
+  })
+
   return (
     <div>
       <PageHeader
@@ -85,9 +104,14 @@ export default function KeysPage() {
         actions={
           <>
             {(tab === 'providers' || tab === 'quotaSignals') && keys.length > 0 && (
-              <Button variant="outline" size="sm" onClick={() => checkAll.mutate()} disabled={checkAll.isPending}>
-                {checkAll.isPending ? t('keys.checking') : t('keys.checkAll')}
-              </Button>
+              <>
+                <Button variant="outline" size="sm" onClick={() => checkAll.mutate()} disabled={checkAll.isPending}>
+                  {checkAll.isPending ? t('keys.checking') : t('keys.checkAll')}
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => testModels.mutate()} disabled={testModels.isPending}>
+                  {testModels.isPending ? 'Testing models…' : 'Test models'}
+                </Button>
+              </>
             )}
             {keys.length > 0 && (
               <Button variant="outline" size="sm" onClick={() => setExportOpen(true)}>

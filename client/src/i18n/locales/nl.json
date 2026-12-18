@@ -188,7 +188,9 @@
     "injectSystemDateAlways": "Always",
     "readyOnlyModels": "Alleen modellen tonen die nu kunnen draaien",
     "readyOnlyModelsHelp": "Apps die de modellenlijst laden, zoals Open WebUI, zien alleen modellen die nu een verzoek kunnen aannemen. Een model verschijnt weer zodra het kan. Een app kan nog steeds de volledige lijst opvragen.",
-    "updateNowSlow": "Duurt langer dan normaal. De pagina herlaadt zodra het klaar is."
+    "updateNowSlow": "Duurt langer dan normaal. De pagina herlaadt zodra het klaar is.",
+    "sectionExtensions": "Extensions",
+    "sectionSkills": "Skills"
   },
   "models": {
     "title": "Modellen",

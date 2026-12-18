@@ -62,6 +62,48 @@ describe('/api/agent', () => {
     expect((await request(app, 'POST', '/api/agent/runs', { token, body: { task: 'x', folder: dir, autoApprove: true } })).status).toBe(400); // no such switch
     expect((await request(app, 'POST', '/api/agent/runs/nope/stop', { token })).status).toBe(404);
   });
+
+  it('approving for session skips prompts for subsequent steps and follow-ups, but not new runs', async () => {
+    let n = 0;
+    const replies = [
+      { content: null, toolCalls: [{ name: 'write_file', args: { path: 's1.txt', content: '1' } }], model: 'fake' },
+      { content: null, toolCalls: [{ name: 'write_file', args: { path: 's2.txt', content: '2' } }], model: 'fake' },
+      { content: 'done 1', toolCalls: [], model: 'fake' },
+      { content: null, toolCalls: [{ name: 'write_file', args: { path: 's3.txt', content: '3' } }], model: 'fake' },
+      { content: 'done 2', toolCalls: [], model: 'fake' },
+      { content: null, toolCalls: [{ name: 'write_file', args: { path: 's4.txt', content: '4' } }], model: 'fake' },
+      { content: 'done 3', toolCalls: [], model: 'fake' },
+    ];
+    setAgentChatForTests(async () => replies[n++]!);
+    const start1 = await request(app, 'POST', '/api/agent/runs', { token, body: { task: 'first', folder: dir } });
+    expect(start1.status).toBe(201);
+    const id1 = start1.body.id;
+    let run1: any;
+    for (let i = 0; i < 100; i++) { run1 = (await request(app, 'GET', `/api/agent/runs/${id1}`, { token })).body; if (run1.status === 'waiting') break; await new Promise(r => setTimeout(r, 20)); }
+    expect(run1.status).toBe('waiting');
+    const step = run1.steps.find((s: any) => s.status === 'pending');
+    expect((await request(app, 'POST', `/api/agent/runs/${id1}/approve`, { token, body: { stepId: step.id, approve: true, session: true } })).status).toBe(200);
+    for (let i = 0; i < 100; i++) { run1 = (await request(app, 'GET', `/api/agent/runs/${id1}`, { token })).body; if (run1.status === 'done') break; await new Promise(r => setTimeout(r, 20)); }
+    expect(run1.status).toBe('done');
+    expect(run1.sessionApproved).toBe(true);
+    expect(fs.readFileSync(path.join(dir, 's2.txt'), 'utf8')).toBe('2');
+
+    // Follow-up inherits session approval and completes without waiting.
+    const follow = await request(app, 'POST', '/api/agent/runs', { token, body: { task: 'second', folder: dir, followUp: id1 } });
+    expect(follow.status).toBe(201);
+    let run2: any;
+    for (let i = 0; i < 100; i++) { run2 = (await request(app, 'GET', `/api/agent/runs/${follow.body.id}`, { token })).body; if (run2.status === 'done') break; await new Promise(r => setTimeout(r, 20)); }
+    expect(run2.status).toBe('done');
+    expect(fs.readFileSync(path.join(dir, 's3.txt'), 'utf8')).toBe('3');
+
+    // Brand-new run does not inherit session approval and waits for approval.
+    const fresh = await request(app, 'POST', '/api/agent/runs', { token, body: { task: 'third', folder: dir } });
+    expect(fresh.status).toBe(201);
+    let run3: any;
+    for (let i = 0; i < 100; i++) { run3 = (await request(app, 'GET', `/api/agent/runs/${fresh.body.id}`, { token })).body; if (run3.status === 'waiting') break; await new Promise(r => setTimeout(r, 20)); }
+    expect(run3.status).toBe('waiting');
+    await request(app, 'POST', `/api/agent/runs/${fresh.body.id}/stop`, { token });
+  });
 });
 
 describe('/api/conversations/search (History)', () => {

@@ -114,6 +114,9 @@ interface FallbackEntry {
   /** Reasoning knobs this row is known to honor; absent when none (#2028). */
   reasoning?: ReasoningControl
   keyCount: number
+  probeStatus?: 'working' | 'unavailable' | null
+  probeLatencyMs?: number | null
+  isNew?: boolean
 }
 
 // ChatMessage / FusionPanelEntry now live in lib/playground-conversations.ts:
@@ -255,6 +258,7 @@ const SCROLL_FOLLOW_SLACK = 40
 
 /** localStorage key holding whether the right-hand settings rail is expanded. */
 const SETTINGS_OPEN_KEY = 'playground.settingsOpen'
+const AGENT_SETTINGS_OPEN_KEY = 'playground.agentSettingsOpen'
 
 // Chat and Agent are two sidebar places drawn by this one page, so they share
 // the settings rail (model, routing). Each has its own tabs.
@@ -361,7 +365,10 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
   const agentOn = section === 'agent'
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => initialRailOpen(SIDEBAR_OPEN_KEY))
   // Model and sampling controls start closed: they are for tuning, not the first thing to see.
-  const [settingsOpen, setSettingsOpen] = useState<boolean>(() => localStorage.getItem(SETTINGS_OPEN_KEY) === 'true' && initialRailOpen(SETTINGS_OPEN_KEY))
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(() => {
+    const key = section === 'agent' ? AGENT_SETTINGS_OPEN_KEY : SETTINGS_OPEN_KEY
+    return localStorage.getItem(key) === 'true' && initialRailOpen(key)
+  })
   // Mirrors of state the async save paths read AFTER their closure was made:
   // a stream that started before the row existed still has to save into it.
   const conversationIdRef = useRef<number | null>(null)
@@ -474,6 +481,17 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
     queryKey: ['fallback'],
     queryFn: () => apiFetch('/api/fallback'),
   })
+
+  const { data: routingData } = useQuery<{ strategy?: string }>({
+    queryKey: ['fallback-routing'],
+    queryFn: () => apiFetch('/api/fallback/routing'),
+    staleTime: 30_000,
+  })
+  const setRoutingStrategy = (strategy: 'smartest' | 'fastest' | 'reliable') => {
+    void apiFetch('/api/fallback/routing', { method: 'PUT', body: JSON.stringify({ strategy }) })
+      .then(() => queryClient.invalidateQueries({ queryKey: ['fallback-routing'] }))
+      .catch(() => toast.error('Could not update work style'))
+  }
 
   // Named fallback chains (#1021). Every custom chain is served as an
   // `auto:<name>` model — /v1/models lists them and the send path already
@@ -734,8 +752,9 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
   }
 
   const toggleSettings = () => {
+    const key = section === 'agent' ? AGENT_SETTINGS_OPEN_KEY : SETTINGS_OPEN_KEY
     setSettingsOpen(open => {
-      localStorage.setItem(SETTINGS_OPEN_KEY, String(!open))
+      localStorage.setItem(key, String(!open))
       return !open
     })
   }
@@ -1154,7 +1173,10 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
     ...(selectedModel === 'fusion' ? [{ value: 'fusion', label: t('playground.fusionModel'), sub: '', isNew: false, platforms: [] as string[] }] : []),
     ...chainOptions,
     ...diskModels
-      .filter(m => !modelOptions.some(o => o.value === m.id))
+      .filter(m => {
+        const norm = m.id.toLowerCase()
+        return !modelOptions.some(o => o.value.replace(/^local\//, '').toLowerCase() === norm)
+      })
       .map(m => ({ value: `local/${m.id}`, label: m.name, sub: `On this PC · ${(m.sizeMiB / 1024).toFixed(1)} GB`, isNew: false, platforms: [] as string[] })),
     ...modelOptions
       .slice()
@@ -1166,7 +1188,9 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
         value: o.value,
         label: o.label,
         sub: o.providerCount > 1 ? t('models.providerCount', { count: o.providerCount }) : o.platform,
-        isNew: false,
+        isNew: Boolean(o.isNew),
+        probeStatus: o.probeStatus ?? null,
+        probeLatencyMs: o.probeLatencyMs ?? null,
         // Provider names for the multi-provider hover + search; empty when solo.
         platforms: o.providerCount > 1 ? o.platforms : [],
         // With images staged, flag (and dim) the models that can't read them.
@@ -1232,7 +1256,15 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
             </button>
           ))}
         </div>
-        <ModelSwitcher value={selectedModel} options={pickerOptions} onPick={pickModel} />
+        <ModelSwitcher
+          value={selectedModel}
+          options={pickerOptions}
+          onPick={pickModel}
+          hubMode={hubMode}
+          onHubModeChange={id => { updateHubMode(id); if (selectedModel !== 'auto') pickModel('auto') }}
+          routingStrategy={routingData?.strategy}
+          onRoutingStrategyChange={setRoutingStrategy}
+        />
       </div>
       <div id="chat-tabpanel" role="tabpanel" aria-labelledby={`chat-tab-${tab}`} className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {tab === 'recipes' ? (
@@ -1542,6 +1574,7 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
       <SettingsRail
         open={settingsOpen}
         onToggle={toggleSettings}
+        section={section}
         modelValue={selectedModel}
         modelOptions={pickerOptions}
         onSelectModel={pickModel}

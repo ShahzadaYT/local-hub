@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { ArrowRight, Bot, MessageSquare, type LucideIcon } from 'lucide-react'
+import { ArrowRight, Bot, KeyRound, MessageSquare, Plug, type LucideIcon } from 'lucide-react'
 import { apiFetch } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { PageHeader } from '@/components/page-header'
@@ -9,8 +9,10 @@ import SetupPage from './SetupPage'
 import { GetAModel } from '@/components/playground/start-panel'
 
 const WAYS_IN: { to: string; icon: LucideIcon; title: string; text: string }[] = [
-  { to: '/playground', icon: MessageSquare, title: 'Ask something', text: 'Chat with a model on this PC or a free one in the cloud.' },
-  { to: '/agent', icon: Bot, title: 'Get something done', text: 'Give the agent a folder and a job. It asks before it changes anything.' },
+  { to: '/agent', icon: Bot, title: 'Agent', text: 'Give the built-in agent a folder and a job. Approve once per session.' },
+  { to: '/playground', icon: MessageSquare, title: 'Chat', text: 'Talk to local models, free cloud models, or Smart Auto.' },
+  { to: '/models/cloud', icon: KeyRound, title: 'Free cloud & local models', text: 'Link free LLM API keys, test working models, and load local weights.' },
+  { to: '/connect', icon: Plug, title: 'Connect apps (MCP)', text: 'Link Antigravity, Claude, and ChatGPT to Tandemind.' },
 ]
 
 function WaysIn() {

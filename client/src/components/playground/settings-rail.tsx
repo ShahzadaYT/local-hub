@@ -1,11 +1,3 @@
-import { HUB_MODES } from '@/lib/hub-modes'
-
-const ROUTES = [
-  ['', 'Home', 'Uses whatever is set on the Home page.'],
-  ['private', 'Local', 'Only the model on this PC. Nothing leaves it.'],
-  ['draft-review', 'Fusion', 'Your model answers and a cloud model checks it.'],
-  ['cloud', 'Cloud', 'A free cloud model answers. Needs a key in Models.'],
-] as const
 import { useState } from 'react'
 import { ChevronsLeft, ChevronsRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -66,17 +58,16 @@ const LAYER =
 export interface SettingsRailProps {
   open: boolean
   onToggle: () => void
-  /** Model picker, moved here from the page header. */
-  modelValue: string
-  modelOptions: ModelComboOption[]
-  onSelectModel: (value: string) => void
-  /** Tandemind collaboration mode ('' = off); sent as x-hub-mode. */
+  section?: 'chat' | 'agent'
+  /** Kept optional for backward compatibility; model/routing live in the top switcher. */
+  modelValue?: string
+  modelOptions?: ModelComboOption[]
+  onSelectModel?: (value: string) => void
   hubMode?: string
   /** How the chosen model on this PC runs (context, thinking); drawn right under Model. */
   localSettings?: React.ReactNode
   onHubModeChange?: (value: string) => void
-  /** Shown under the picker when no platform has an enabled key yet. */
-  noModels: boolean
+  noModels?: boolean
   /** Speech-to-text picker for the composer's mic (#playground dictation). */
   dictationValue: string
   dictationOptions: ModelComboOption[]
@@ -288,17 +279,12 @@ function ReasoningSection({
 export function SettingsRail({
   open,
   onToggle,
-  modelValue,
-  modelOptions,
-  onSelectModel,
-  hubMode,
+  section = 'chat',
   localSettings,
-  onHubModeChange,
   dictationValue,
   dictationOptions,
   onSelectDictation,
   dictationUnavailableHint,
-  noModels,
   systemPrompt,
   onSystemPromptChange,
   sampling,
@@ -317,7 +303,7 @@ export function SettingsRail({
   // counts once it is moved off the Playground's own starting point.
   const reasoningTweaked = reasoning !== null
     && (reasoning.choice.effort !== DEFAULT_EFFORT || reasoning.choice.budgetOn)
-  const tweaked = samplingActiveCount(sampling) > 0 || reasoningTweaked || systemPrompt.trim().length > 0 || webSearch
+  const tweaked = section === 'chat' && (samplingActiveCount(sampling) > 0 || reasoningTweaked || systemPrompt.trim().length > 0 || webSearch)
 
   return (
     <div
@@ -361,52 +347,14 @@ export function SettingsRail({
         </div>
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-3">
-          <div className="space-y-1.5">
-            <span className="block text-xs font-medium">{t('common.model')}</span>
-            <ModelCombobox
-              value={modelValue}
-              options={modelOptions}
-              onSelect={onSelectModel}
-              ariaLabel={t('playground.selectModel')}
-              placeholder={t('playground.searchModels')}
-              emptyText={t('playground.noModelsFound')}
-              align="end"
-              triggerClassName="flex h-8 w-full items-center justify-between gap-2 whitespace-nowrap rounded-lg border border-input bg-transparent px-3 text-sm outline-none transition-colors hover:bg-muted/50 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
-              footer={
-                noModels ? (
-                  // Models only appear once a platform has an enabled key. Without
-                  // one, the list is just Auto/Fusion and looks broken — say why. (#269)
-                  <div className="px-2 py-1.5 text-xs text-muted-foreground">{t('playground.noModels')}</div>
-                ) : undefined
-              }
-            />
-          </div>
-
           {localSettings}
 
-          {onHubModeChange && (
-            <div className="space-y-1.5">
-              <span className="block text-xs font-medium">Routing</span>
-              <div role="group" aria-label="Routing" className="grid grid-cols-4 gap-0.5 rounded-lg bg-muted p-0.5">
-                {ROUTES.map(([id, label]) => (
-                  <button
-                    key={label}
-                    type="button"
-                    aria-pressed={(hubMode ?? '') === id}
-                    onClick={() => onHubModeChange(id)}
-                    className={`min-h-7 rounded-md text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${(hubMode ?? '') === id ? 'bg-background font-medium shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <p className="text-[11px] leading-snug text-muted-foreground">
-                {ROUTES.find(([id]) => id === (hubMode ?? ''))?.[2]
-                  ?? `${HUB_MODES.find(m => m.id === hubMode)?.label ?? hubMode}. An advanced mode; pick one above to change it.`}
-              </p>
-            </div>
-          )}
-
+          {section === 'agent' ? (
+            <p className="text-xs text-muted-foreground">
+              Model, routing, and work style are in the top-right switcher. Local model tuning appears above when a local model is installed.
+            </p>
+          ) : (
+            <>
           {/* Which speech-to-text model the mic uses. Auto lets the router pick
               among the transcription models that have a key; with none, the
               picker shows the same guidance as the mic. */}
@@ -490,6 +438,8 @@ export function SettingsRail({
               </p>
             )}
           </div>
+            </>
+          )}
         </div>
       </div>
     </div>

@@ -285,6 +285,28 @@ fallbackRouter.get('/', (req: Request, res: Response) => {
   const penalties = getAllPenalties();
   const penaltyMap = new Map(penalties.map(p => [p.modelDbId, p]));
 
+  // Proactive probe status (#1438): best known probe per (platform, model_id, endpoint_scope).
+  const probeMap = new Map<string, { status: 'working' | 'unavailable'; latencyMs: number | null }>();
+  try {
+    const probes = db.prepare(`
+      SELECT platform, model_id, endpoint_scope, status, latency_ms
+      FROM model_probe_status
+    `).all() as Array<{ platform: string; model_id: string; endpoint_scope: string; status: string; latency_ms: number | null }>;
+    for (const p of probes) {
+      if (p.status !== 'working' && p.status !== 'unavailable') continue;
+      const k = `${p.platform}\0${p.model_id}\0${p.endpoint_scope ?? ''}`;
+      const prev = probeMap.get(k);
+      if (!prev) {
+        probeMap.set(k, { status: p.status, latencyMs: p.latency_ms ?? null });
+      } else if (p.status === 'working') {
+        const latencyMs = p.latency_ms != null && (prev.latencyMs == null || p.latency_ms < prev.latencyMs)
+          ? p.latency_ms
+          : prev.latencyMs;
+        probeMap.set(k, { status: 'working', latencyMs });
+      }
+    }
+  } catch { /* table may not exist in older minimal test schemas */ }
+
   // Logical-model grouping per row, so the dashboard can collapse the same
   // model served by several providers into one expandable group. Always sent
   // (cheap); the client renders grouped only when its unify toggle is on.
@@ -298,6 +320,8 @@ fallbackRouter.get('/', (req: Request, res: Response) => {
   res.json(rows.map(r => {
     const penalty = penaltyMap.get(r.model_db_id);
     const group = groupByDbId.get(r.model_db_id);
+    const probe = probeMap.get(`${r.platform}\0${r.model_id}\0${r.endpoint_scope ?? ''}`);
+    const isNew = r.model_source === 'discovered';
     const rowKeyCount = r.platform === 'custom' && r.endpoint_scope
       ? (customScopeKeyCount.get(r.endpoint_scope) ?? 0)
       : (keyCountMap.get(r.platform) ?? 0);
@@ -365,6 +389,9 @@ fallbackRouter.get('/', (req: Request, res: Response) => {
       keyCount: rowKeyCount,
       // This model's own network route (#1947), password masked; null = inherit.
       egress: presentModelEgress(getModelEgress(db, r.model_db_id)),
+      probeStatus: probe?.status ?? null,
+      probeLatencyMs: probe?.latencyMs ?? null,
+      isNew,
     };
   }));
 });
