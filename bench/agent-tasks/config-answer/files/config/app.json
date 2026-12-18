@@ -1,0 +1,7 @@
+{
+  "envs": {
+    "dev": { "port": 3000 },
+    "staging": { "port": 8080 },
+    "production": { "port": 8443 }
+  }
+}

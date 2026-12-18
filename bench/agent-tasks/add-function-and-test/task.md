@@ -1,0 +1,1 @@
+Add an exported function `slugify(text)` to str.js that lowercases text, replaces runs of non-alphanumeric characters with a single "-", and trims "-" from both ends. Also add a test file slugify.test.mjs that checks it with node:assert.
