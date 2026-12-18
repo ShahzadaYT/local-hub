@@ -1,7 +1,10 @@
+import os from 'node:os';
+import path from 'node:path';
 import { routePref } from '../services/route-pref.js';
 import { Router } from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { getDb, getUnifiedApiKey, getSetting } from '../db/index.js';
+import { loadConfig } from '../lib/config.js';
 import { extractApiToken, timingSafeStringEqual } from './proxy.js';
 import { runSearch, searchStatus } from '../services/search.js';
 import { buildModelListing } from '../services/model-listing.js';
@@ -13,7 +16,8 @@ import { getCompressionStats } from '../services/compression/stats.js';
 import { getQuotaOutlook } from '../services/quota-outlook.js';
 import { sanitizeProviderErrorMessage } from '../lib/error-redaction.js';
 import { launchRun } from './agent.js';
-import { getRun } from '../services/agent.js';
+import { getRun, listRuns, stopRun } from '../services/agent.js';
+import { engineState, freeRamMiB, readGpuCached, scanModelsCached, switchTo, unloadModel } from '../services/engine.js';
 import { z } from 'zod';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -234,14 +238,29 @@ function setStrategy(args: Record<string, unknown>): unknown {
 const DEFAULT_MCP_INFERENCE_TIMEOUT_MS = 120_000;
 const MAX_MCP_INFERENCE_TIMEOUT_MS = 300_000;
 
+const MCP_MODES = ['auto', 'local', 'private', 'cloud', 'fusion', 'draft-review', 'escalate'] as const;
+
 const askFreeLlmApiSchema = z.object({
   prompt: z.string().min(1).max(400_000),
   system: z.string().min(1).max(50_000).optional(),
   model: z.string().min(1).max(256).optional(),
+  mode: z.enum(MCP_MODES).optional(),
   temperature: z.number().min(0).max(2).optional(),
   max_tokens: z.number().int().min(1).max(32_768).optional(),
   timeout_ms: z.number().int().min(1_000).max(MAX_MCP_INFERENCE_TIMEOUT_MS).optional(),
 }).strict();
+
+function engineLogFile(): string {
+  const dbPath = loadConfig().dbPath;
+  return path.join(dbPath ? path.dirname(dbPath) : os.tmpdir(), 'engine.log');
+}
+
+function hubModeHeaderFor(mode?: (typeof MCP_MODES)[number]): string | undefined {
+  if (mode === 'local' || mode === 'private') return 'private';
+  if (mode === 'cloud') return 'cloud';
+  if (mode === 'draft-review' || mode === 'escalate') return mode;
+  return undefined;
+}
 
 function mcpDefaultModel(): string {
   const configured = process.env.MCP_INFERENCE_DEFAULT_MODEL?.trim();
@@ -294,7 +313,9 @@ async function askFreeLlmApi(args: Record<string, unknown>, req: Request, res: R
   }
 
   const input = parsed.data;
-  const model = input.model?.trim() || mcpDefaultModel();
+  if (input.mode === 'cloud' || input.mode === 'fusion') refuseCloudOnPrivate();
+  const model = input.model?.trim() || (input.mode === 'fusion' ? 'fusion' : mcpDefaultModel());
+  const hubModeHeader = hubModeHeaderFor(input.mode);
   const timeoutMs = input.timeout_ms ?? mcpInferenceTimeoutMs();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -313,6 +334,7 @@ async function askFreeLlmApi(args: Record<string, unknown>, req: Request, res: R
         'Content-Type': 'application/json',
         Accept: 'application/json',
         Authorization: `Bearer ${getUnifiedApiKey()}`,
+        ...(hubModeHeader ? { 'x-hub-mode': hubModeHeader } : {}),
       },
       body: JSON.stringify({
         model,
@@ -553,6 +575,7 @@ const TOOLS: Record<string, McpTool> = {
         prompt: { type: 'string', minLength: 1, maxLength: 400_000, description: 'The complete task or question for the selected Tandemind model.' },
         system: { type: 'string', minLength: 1, maxLength: 50_000, description: 'Optional system instructions for the Tandemind model.' },
         model: { type: 'string', minLength: 1, maxLength: 256, description: 'Model id, named chain, or auto. Omit to use MCP_INFERENCE_DEFAULT_MODEL.' },
+        mode: { type: 'string', enum: [...MCP_MODES], description: 'Optional routing mode: auto, local/private, cloud, fusion, draft-review, or escalate.' },
         temperature: { type: 'number', minimum: 0, maximum: 2 },
         max_tokens: { type: 'integer', minimum: 1, maximum: 32_768 },
         timeout_ms: { type: 'integer', minimum: 1_000, maximum: MAX_MCP_INFERENCE_TIMEOUT_MS, description: 'Optional request timeout. Defaults to MCP_INFERENCE_TIMEOUT_MS or 120000.' },
@@ -578,6 +601,59 @@ const TOOLS: Record<string, McpTool> = {
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     run: (args, req, res) => askFreeLlmApi(args, req, res),
+  },
+  local_model_status: {
+    title: 'Inspect local PC model engine and hardware',
+    description: 'Check the local llama.cpp engine state (loaded model, status, context), GPU/RAM headroom, and all installed local GGUF models.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: READ_ONLY_LOCAL,
+    run: async () => {
+      const gpu = await readGpuCached();
+      return {
+        engine: engineState(),
+        gpu,
+        ram_free_mib: freeRamMiB(),
+        installed_models: scanModelsCached().map(m => ({
+          id: m.id,
+          name: m.name,
+          size_mib: m.sizeMiB,
+          max_context: m.maxContext,
+        })),
+      };
+    },
+  },
+  load_local_model: {
+    title: 'Load or unload a local PC model',
+    description: 'Load an installed local GGUF model into the local engine (or unload the current one to free VRAM). Call local_model_status first to see installed model ids.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        model_id: { type: 'string', description: 'Installed local model id or name (required unless unload=true).' },
+        unload: { type: 'boolean', description: 'Set true to unload the currently loaded local model.' },
+        context: { type: 'integer', minimum: 1024, description: 'Optional context window override.' },
+      },
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    run: async (args) => {
+      if (args.unload === true) {
+        await unloadModel(getDb(), true);
+        return { action: 'unloaded', state: engineState() };
+      }
+      const query = typeof args.model_id === 'string' ? args.model_id.trim().replace(/^local\//, '') : '';
+      const models = scanModelsCached();
+      if (!query) {
+        throw new Error(`model_id is required unless unload=true. Available: ${models.map(m => m.id).join(', ') || 'none'}`);
+      }
+      const lower = query.toLowerCase();
+      const match = models.find(m => m.id === query || m.id.toLowerCase() === lower || m.name.toLowerCase() === lower);
+      if (!match) {
+        throw new Error(`Local model "${query}" not found. Available: ${models.map(m => m.id).join(', ') || 'none'}`);
+      }
+      const context = typeof args.context === 'number' && Number.isInteger(args.context) && args.context >= 1024 ? args.context : undefined;
+      await switchTo(getDb(), { path: match.path, ...(context ? { context } : {}) }, engineLogFile());
+      return { action: 'loaded', model: { id: match.id, name: match.name }, state: engineState() };
+    },
   },
   healthcheck: {
     title: 'Check Tandemind readiness',
@@ -698,8 +774,10 @@ const TOOLS: Record<string, McpTool> = {
         folder: { type: 'string', description: 'Absolute path to the working folder' },
         mode: { type: 'string', enum: ['private', 'cloud', 'draft-review', 'escalate'], description: 'Optional routing mode' },
         model: { type: 'string', description: 'Optional model id (default auto)' },
-        max_steps: { type: 'number', description: 'Optional max steps (1-40)' },
+        max_steps: { type: 'number', description: 'Optional max steps (1-200)' },
         allow_web: { type: 'boolean', description: 'Allow web_search / fetch_url (default true)' },
+        follow_up: { type: 'string', description: 'Optional previous run_id to continue in the same folder and conversation' },
+        cloud_help: { type: 'string', enum: ['ask', 'auto', 'off'], description: 'What to do if the local model gets stuck (default ask)' },
       },
       required: ['task', 'folder'],
     },
@@ -708,12 +786,15 @@ const TOOLS: Record<string, McpTool> = {
       const task = typeof args.task === 'string' ? args.task.trim() : '';
       const folder = typeof args.folder === 'string' ? args.folder.trim() : '';
       if (!task || !folder) throw new Error('task and folder are required');
+      const cloudHelp = args.cloud_help === 'ask' || args.cloud_help === 'auto' || args.cloud_help === 'off' ? args.cloud_help : undefined;
       const run = launchRun(req.socket.localPort!, {
         task,
         folder,
         ...(typeof args.mode === 'string' ? { mode: args.mode } : {}),
         ...(typeof args.model === 'string' ? { model: args.model } : {}),
-        ...(typeof args.max_steps === 'number' ? { maxSteps: Math.min(40, Math.max(1, Math.floor(args.max_steps))) } : {}),
+        ...(typeof args.max_steps === 'number' ? { maxSteps: Math.min(200, Math.max(1, Math.floor(args.max_steps))) } : {}),
+        ...(typeof args.follow_up === 'string' && args.follow_up.trim() ? { followUp: args.follow_up.trim() } : {}),
+        ...(cloudHelp ? { cloudHelp } : {}),
         allowWeb: args.allow_web !== false,
       }, { save: true });
       return {
@@ -722,6 +803,37 @@ const TOOLS: Record<string, McpTool> = {
         folder: run.folder,
         message: 'Delegated to Tandemind agent. Guarded steps wait for user approval in Tandemind; call agent_run_status to monitor progress.',
       };
+    },
+  },
+  list_agent_runs: {
+    title: 'List recent Tandemind Agent runs',
+    description: 'List recent delegated or local Tandemind Agent runs with their status, step counts, and folder.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: READ_ONLY_LOCAL,
+    run: () => listRuns().slice(0, 20).map(r => ({
+      run_id: r.id,
+      status: r.status,
+      task: r.task,
+      folder: r.folder,
+      model_calls: r.modelCalls,
+      max_steps: r.maxSteps,
+      waiting_for_approval: r.status === 'waiting',
+    })),
+  },
+  stop_agent_run: {
+    title: 'Stop a running Tandemind Agent task',
+    description: 'Cancel an active Tandemind Agent run by run_id.',
+    inputSchema: {
+      type: 'object',
+      properties: { run_id: { type: 'string', description: 'The run_id to stop' } },
+      required: ['run_id'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    run: (args) => {
+      const id = typeof args.run_id === 'string' ? args.run_id.trim() : '';
+      if (!id) throw new Error('run_id is required');
+      stopRun(id);
+      return { run_id: id, stopped: true };
     },
   },
   agent_run_status: {
@@ -772,7 +884,7 @@ async function dispatchRpc(msg: JsonRpcRequest, id: number | string | null, req:
       return rpcResult(id, {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'tandemind', version: '1.3.1' },
+        serverInfo: { name: 'tandemind', version: '1.3.3' },
         instructions: "Tandemind gives you models on the user's own PC and free cloud models. Use ask_local for work that should stay on their computer, ask_cloud for a free cloud model, second_opinion to check an answer, and delegate_task / agent_run_status to hand off folder work to Tandemind's built-in agent.",
       });
     }

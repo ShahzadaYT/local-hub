@@ -558,7 +558,7 @@ export function startRun(
   if (parent?.sessionApproved) run.sessionApproved = true;
   // A cloud model took over this conversation because the chosen one could not do it. It keeps the
   // conversation, unless the person picks Local or a particular model for the next message.
-  if (parent?.onCloud && input.mode !== 'private' && !opts.routing?.privateOnly() && (!input.model || input.model === 'auto')) {
+  if (parent?.onCloud && (!input.mode || input.mode === 'cloud') && !opts.routing?.privateOnly() && (!input.model || input.model === 'auto')) {
     Object.assign(run, { onCloud: true, cloudOk: true, mode: 'cloud', model: undefined });
   }
   // The parent's system prompt is dropped: this run writes its own (tools and skills can differ).

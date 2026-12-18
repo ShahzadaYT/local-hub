@@ -133,20 +133,26 @@ describe('MCP server (/mcp, stateless Streamable HTTP)', () => {
     const { body } = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
     const names = body.result.tools.map((t: any) => t.name).sort();
     expect(names).toEqual([
+      'agent_run_status',
       'ask_cloud',
       'ask_local',
       'ask_local_hub',
       'cache_stats',
       'clear_cache',
       'compression_stats',
+      'delegate_task',
       'healthcheck',
+      'list_agent_runs',
       'list_models',
+      'load_local_model',
+      'local_model_status',
       'provider_health',
       'provider_list',
       'quota_outlook',
       'routing_info',
       'second_opinion',
       'set_routing_strategy',
+      'stop_agent_run',
       'usage_summary',
       'web_search',
     ]);

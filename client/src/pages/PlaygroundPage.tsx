@@ -338,6 +338,18 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
   // Tandemind collaboration mode; '' = the server default (Home page). Persisted, sent as x-hub-mode.
   const [hubMode, setHubMode] = useState<string>(readHubMode)
   const updateHubMode = (id: string) => { setHubMode(id); writeHubMode(id) }
+  const syncGlobalHubMode = (id: string) => {
+    updateHubMode(id)
+    if (selectedModel !== 'auto') pickModel('auto')
+    const pref = id === 'private' ? 'local-only' : id === 'cloud' ? 'cloud-first' : 'local-first'
+    const mode = id === 'private' || id === 'cloud' || id === 'draft-review' ? id : ''
+    void Promise.all([
+      apiFetch('/api/local/route-pref', { method: 'PUT', body: JSON.stringify({ pref }) }),
+      apiFetch('/api/local/default-mode', { method: 'PUT', body: JSON.stringify({ mode }) }),
+    ])
+      .then(() => queryClient.invalidateQueries({ queryKey: ['local-status'] }))
+      .catch(() => { /* ignore in offline/unit-test environments */ })
+  }
   // Files staged for the NEXT message: images already downscaled to a data URI,
   // text-like files already decoded. Cleared on send. (#325)
   const [attachments, setAttachments] = useState<Attachment[]>([])
@@ -1267,7 +1279,7 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
           options={pickerOptions}
           onPick={pickModel}
           hubMode={hubMode}
-          onHubModeChange={id => { updateHubMode(id); if (selectedModel !== 'auto') pickModel('auto') }}
+          onHubModeChange={syncGlobalHubMode}
           routingStrategy={routingData?.strategy}
           onRoutingStrategyChange={setRoutingStrategy}
         />
@@ -1592,7 +1604,7 @@ export default function PlaygroundPage({ section = 'chat' }: { section?: 'chat' 
         onSelectModel={pickModel}
         hubMode={hubMode}
         localSettings={<LocalModelSettings model={selectedModel} purpose={section} />}
-        onHubModeChange={id => { updateHubMode(id); if (selectedModel !== 'auto') pickModel('auto') }}
+        onHubModeChange={syncGlobalHubMode}
         noModels={availableModels.length === 0}
         dictationValue={dictationModel}
         dictationOptions={dictationOptions}

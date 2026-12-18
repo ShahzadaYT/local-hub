@@ -6,7 +6,7 @@ import path from 'node:path';
 // to paste config. Only the `tandemind` entry is ever added or removed, the file is backed up
 // first, and a settings file that does not parse is left alone.
 
-export type AppId = 'claude-code' | 'claude-desktop' | 'antigravity';
+export type AppId = 'claude-code' | 'claude-desktop' | 'antigravity' | 'cursor' | 'windsurf';
 export interface AppStatus { id: AppId; name: string; found: boolean; connected: boolean }
 
 export interface Env { home: string; appData: string; localAppData: string; exe: string; dataDir: string }
@@ -24,6 +24,8 @@ export function systemEnv(): Env {
 function files(id: AppId, env: Env): string[] {
   if (id === 'claude-code') return [path.join(env.home, '.claude.json')];
   if (id === 'antigravity') return [path.join(env.home, '.gemini', 'antigravity', 'mcp_config.json')];
+  if (id === 'cursor') return [path.join(env.home, '.cursor', 'mcp.json')];
+  if (id === 'windsurf') return [path.join(env.home, '.codeium', 'windsurf', 'mcp_config.json')];
   // Claude Desktop keeps its settings in Roaming, or inside its package folder when installed from the Store.
   const dirs = [path.join(env.appData, 'Claude')];
   try {
@@ -37,6 +39,8 @@ function files(id: AppId, env: Env): string[] {
 function found(id: AppId, env: Env): boolean {
   if (id === 'claude-code') return fs.existsSync(path.join(env.home, '.claude.json')) || fs.existsSync(path.join(env.home, '.claude'));
   if (id === 'antigravity') return fs.existsSync(path.join(env.home, '.gemini', 'antigravity'));
+  if (id === 'cursor') return fs.existsSync(path.join(env.home, '.cursor'));
+  if (id === 'windsurf') return fs.existsSync(path.join(env.home, '.codeium', 'windsurf'));
   return files(id, env).length > 0;
 }
 
@@ -73,14 +77,15 @@ process.stdin.on('end', () => { ended = true; done(); });
 
 function entry(id: AppId, url: string, key: string, env: Env): object {
   if (id === 'claude-code') return { type: 'http', url, headers: { Authorization: `Bearer ${key}` } };
-  if (id === 'antigravity') return { serverUrl: url, headers: { Authorization: `Bearer ${key}` } };
+  if (id === 'antigravity' || id === 'windsurf') return { serverUrl: url, headers: { Authorization: `Bearer ${key}` } };
+  if (id === 'cursor') return { url, headers: { Authorization: `Bearer ${key}` } };
   fs.mkdirSync(env.dataDir, { recursive: true });
   const bridge = path.join(env.dataDir, 'mcp-bridge.cjs');
   fs.writeFileSync(bridge, BRIDGE);
   return { command: env.exe, args: [bridge], env: { ELECTRON_RUN_AS_NODE: '1', TANDEMIND_URL: url, TANDEMIND_KEY: key } };
 }
 
-const NAMES: Record<AppId, string> = { 'claude-code': 'Claude Code', 'claude-desktop': 'Claude Desktop', antigravity: 'Antigravity' };
+const NAMES: Record<AppId, string> = { 'claude-code': 'Claude Code', 'claude-desktop': 'Claude Desktop', antigravity: 'Antigravity', cursor: 'Cursor', windsurf: 'Windsurf' };
 export const APP_IDS = Object.keys(NAMES) as AppId[];
 
 export function listApps(env: Env = systemEnv()): AppStatus[] {
