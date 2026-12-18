@@ -777,7 +777,7 @@ function engineKey(): string {
 
 export interface LoadRequest {
   /** loaded with settings Tandemind picked, not the person */
-  auto?: boolean; path: string; context?: number; allowPartial?: boolean; cpu?: boolean; retried?: boolean; settings?: RunSettings }
+  auto?: boolean; path: string; context?: number; allowPartial?: boolean; cpu?: boolean; retried?: boolean; crashes?: number; settings?: RunSettings }
 
 /**
  * Validates and starts the engine; returns once it is spawned. Poll engineState() for
@@ -894,6 +894,7 @@ function loadTimes(): Record<string, number> {
 let loadedSettings = '';
 /** What the running or loading model was started with, so it can be started again. */
 let startedWith: LoadRequest | null = null;
+const RESTART_BACKOFF_MS = process.env.VITEST ? 20 : 2000;
 
 function start(db: Db, engine: string, model: GgufModel, req: LoadRequest, context: number, gpuLayers: number, gpu: Gpu | null, logFile: string, readyTimeoutMs: number, note?: string): EngineState {
   const args = [
@@ -943,6 +944,21 @@ function start(db: Db, engine: string, model: GgufModel, req: LoadRequest, conte
     if (mine !== generation) return;
     const lines = (() => { try { return fs.readFileSync(logFile, 'utf8').trim().split('\n'); } catch { return []; } })();
     const tail = lines.slice(-4).join('\n').slice(-600);
+    // It was running and then died (driver reset, another program took the VRAM): start it again with the same
+    // settings, twice at most per load, waiting a little longer each time. ponytail: the count lives on the load
+    // request, so it is never reset by a long healthy stretch; upgrade to a time window if that matters.
+    if (state.status === 'ready' && (req.crashes ?? 0) < 2) {
+      const n = (req.crashes ?? 0) + 1;
+      const next = ++generation;
+      child = null;
+      const again = `The engine stopped unexpectedly (exit ${code}) and is starting again (${n} of 2).`;
+      state = { status: 'loading', ...info, note: again, startedAt: Date.now() };
+      setTimeout(() => {
+        if (generation !== next) return; // stopped or replaced while waiting
+        start(db, engine, model, { ...req, crashes: n }, context, gpuLayers, gpu, logFile, readyTimeoutMs, again);
+      }, RESTART_BACKOFF_MS * n);
+      return;
+    }
     // Ran out of GPU memory while starting: one more try with half the context, then stop.
     const half = Math.floor(context / 2 / 256) * 256;
     if (state.status === 'loading' && !req.retried && half >= CONTEXT_FLOOR && MEMORY_FAILURE.test(lines.slice(-40).join('\n'))) {

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 vi.hoisted(() => { process.env.LOCALHUB_ENGINE_PORT = '31496'; });
 
 import { createApp } from '../../app.js';
-import { getDb, getUnifiedApiKey, initDb, setSetting } from '../../db/index.js';
+import { getDb, getSetting, getUnifiedApiKey, initDb, setSetting } from '../../db/index.js';
 import { checkIdle, engineState, loadModel, setExtraFolders, setIdleMinutes, unloadModel, useLocalModel } from '../../services/engine.js';
 
 function gguf(): Buffer {
@@ -50,6 +50,21 @@ afterEach(async () => { await unloadModel(getDb()); fs.rmSync(spawns, { force: t
 afterAll(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
 describe('model manager', () => {
+  it('starts the engine again when it dies after it was ready, but not forever', async () => {
+    await ready('Alpha-Chat');
+    const kill = () => process.kill(JSON.parse(getSetting('hub_engine_pid')!).pid, 'SIGKILL');
+    kill();
+    await until(() => spawned().length === 2 && engineState().status === 'ready');
+    expect(engineState()).toMatchObject({ status: 'ready', model: { id: 'alpha-chat' } });
+    expect(spawned()).toEqual(['alpha-chat', 'alpha-chat']);
+    kill();
+    await until(() => spawned().length === 3 && engineState().status === 'ready');
+    kill(); // third death: out of restarts
+    await until(() => engineState().status === 'error');
+    expect(engineState().status).toBe('error');
+    expect(spawned()).toHaveLength(3);
+  });
+
   it('starts exactly one server for 20 requests at once', async () => {
     const responses = Array.from({ length: 20 }, openResponse);
     const names = await Promise.all(responses.map(r => useLocalModel(getDb(), r, 'local/alpha-chat')));
